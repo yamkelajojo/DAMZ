@@ -1,0 +1,118 @@
+/*
+ * Dashboard motion — authored locally, in this file only.
+ *
+ * Security contract:
+ *   - No @import of remote stylesheets or web fonts.
+ *   - No url() references (network calls would leak the .onion access pattern).
+ *   - No JS animation library; CSS transitions/keyframes only.
+ *   - Neutral grays only — color changes stay within the gray scale.
+ *
+ * Motion thesis (Operate mode):
+ *   - Continuity: one screen-to-screen fade, so the admin knows the view changed.
+ *   - Feedback: hover/focus/press acknowledgements on real controls only.
+ *   - State: a badge scale-in makes a status change legible.
+ *   - Stagger: bounded, and only on the stats grid (a genuine set of counters).
+ *   - Budget: transform + opacity + neutral color only. No blur/filter/shadow.
+ *
+ * Easing mirrors Apple's own deceleration language, taken from the local clone
+ * (cubic-bezier(0, 0, 0.2, 1)) rather than copied from its stylesheet.
+ */
+
+:root {
+  --motion-feedback: 140ms;
+  --motion-continuity: 200ms;
+  --ease-apple: cubic-bezier(0, 0, 0.2, 1);
+  --ease-arrive: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Continuity — the view changed; nothing else on the page moves. */
+@keyframes motion-surface-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.motion-surface {
+  animation: motion-surface-in var(--motion-continuity) var(--ease-arrive) both;
+}
+
+/* Feedback — neutral color shifts on interactive controls only. */
+.motion-color {
+  transition:
+    background-color var(--motion-feedback) var(--ease-apple),
+    border-color var(--motion-feedback) var(--ease-apple),
+    color var(--motion-feedback) var(--ease-apple);
+}
+
+/* Feedback — press acknowledgment, bounded to a 2% scale. */
+.motion-press {
+  transition: transform var(--motion-feedback) var(--ease-apple);
+}
+
+.motion-press:active {
+  transform: scale(0.98);
+}
+
+/* Stagger — only where items are genuinely one set (the stats counters).
+   Delay is capped at 160ms so the admin never waits on choreography. */
+@keyframes motion-item-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.motion-stagger > * {
+  animation: motion-item-in 220ms var(--ease-arrive) both;
+}
+
+.motion-stagger > *:nth-child(1) { animation-delay: 0ms; }
+.motion-stagger > *:nth-child(2) { animation-delay: 40ms; }
+.motion-stagger > *:nth-child(3) { animation-delay: 80ms; }
+.motion-stagger > *:nth-child(4) { animation-delay: 120ms; }
+.motion-stagger > *:nth-child(5) { animation-delay: 160ms; }
+
+/* State — a status badge appearing communicates a change, not decoration. */
+@keyframes motion-badge-in {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.motion-badge-in {
+  display: inline-flex;
+  animation: motion-badge-in 180ms var(--ease-arrive) both;
+}
+
+/* Reduced motion — fewer and gentler animations; feedback stays legible. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-feedback: 0ms;
+    --motion-continuity: 0ms;
+  }
+
+  .motion-surface,
+  .motion-stagger > *,
+  .motion-badge-in {
+    animation: none;
+  }
+
+  .motion-press,
+  .motion-press:active {
+    transform: none;
+  }
+}
