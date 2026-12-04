@@ -1,5 +1,4 @@
 import { createBrowserRouter, Outlet, NavLink, useLocation } from 'react-router-dom'
-import { useEffect } from 'react'
 
 import { RunnerRegistry } from './screens/RunnerRegistry'
 import { SseMonitor } from './screens/SseMonitor'
@@ -66,7 +65,7 @@ function DashboardLayout() {
   )
 }
 
-export const router = createBrowserRouter([
+export const routes = [
   {
     path: '/',
     element: <DashboardLayout />,
@@ -78,4 +77,6 @@ export const router = createBrowserRouter([
       { path: 'wipe-commands', element: <WipeCommands /> },
     ],
   },
-])
+]
+
+export const router = createBrowserRouter(routes)

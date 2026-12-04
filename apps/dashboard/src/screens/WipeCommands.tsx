@@ -6,6 +6,7 @@ export function WipeCommands() {
     wipeCommands,
     setWipeCommands,
     loadingWipeCommands,
+    setLoadingWipeCommands,
     currentScreen,
     setCurrentScreen,
     error,

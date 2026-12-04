@@ -7,7 +7,3 @@
  * variables and base element styles.
  */
 @import "./src/tailwind.css";
-
-@tailwind base;
-@tailwind components;
-@tailwind utilities;

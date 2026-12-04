@@ -6,6 +6,7 @@ export function SseMonitor() {
     events,
     setEvents,
     loadingEvents,
+    setLoadingEvents,
     currentScreen,
     setCurrentScreen,
     error,

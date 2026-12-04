@@ -1,4 +1,4 @@
-import { useStore, useSelector } from '../store'
+import { useStore } from '../store'
 import { useEffect } from 'react'
 
 export function RunnerRegistry() {
@@ -6,6 +6,7 @@ export function RunnerRegistry() {
     runners,
     setRunners,
     loadingRunners,
+    setLoadingRunners,
     currentScreen,
     setCurrentScreen,
     error,
