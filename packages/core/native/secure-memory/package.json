@@ -1,0 +1,26 @@
+{
+  "name": "@damz/secure-memory",
+  "version": "1.0.0",
+  "description": "DAMZ SecureMemory Native Module for biometric-secured Monero wallet operations",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "scripts": {
+    "prebuild": "expo prebuild"
+  },
+  "peerDependencies": {
+    "expo": "~55.0.0",
+    "react-native": "0.83.0"
+  },
+  "expo-plugins": [
+    "./plugins/secure-memory/withSecureMemory.ts"
+  ],
+  "keywords": [
+    "react-native",
+    "expo",
+    "monero",
+    "wallet",
+    "biometric",
+    "secure-memory"
+  ],
+  "license": "AGPL-3.0"
+}
