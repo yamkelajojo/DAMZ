@@ -120,8 +120,12 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
             }
         )
 
-        // Initialize Monero crypto implementation
-        // Tries real C++ library first, falls back to placeholder
+        // Initialize Monero crypto implementation.
+        // The real Monero C++ library is NOT linked in this build: every
+        // MoneroCryptoReal operation throws MoneroLibraryNotLinkedError
+        // (honest not-linked; no silent fake). MoneroCryptoPlaceholder is
+        // non-functional test scaffolding. The constructor cannot throw today;
+        // not verified by a native compiler in this environment.
         this.moneroCrypto = try {
             MoneroCryptoReal()
         } catch (e: Exception) {
