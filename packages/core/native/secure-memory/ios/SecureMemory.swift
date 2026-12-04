@@ -14,7 +14,7 @@
 //  - Opaque handles for all secret references passed to/from JS
 //
 //  Monero Integration:
-//  Links against react-native-mymonero-core iOS bindings (MyMoneroCore XCFramework)
+//  Typed not-linked seam; no external Monero bridge on the secret path (ADR-0028).
 //  which wraps the Monero C++ library (monero-core).
 //
 
@@ -70,7 +70,7 @@ enum SecureMemoryError: Error, LocalizedError {
         case .viewKeyDerivationFailed:
             return "Failed to derive view key from PIN"
         case .moneroLibraryNotLinked:
-            return "Monero C++ library (react-native-mymonero-core) not linked. Run `expo prebuild` and link MyMoneroCore.xcframework."
+            return "Monero C++ library not linked."
         }
     }
 }
@@ -141,8 +141,7 @@ final class SecureBuffer {
 // MARK: - Monero Crypto Interface
 
 /// Protocol for Monero cryptographic operations.
-/// Implementation links against the real Monero C++ library via
-/// react-native-mymonero-core iOS bindings (MyMoneroCore XCFramework).
+/// Implementations are a typed not-linked seam; no external bridge on the secret path.
 protocol MoneroCrypto {
     /// Generate a new 25-word Monero mnemonic + derive keys
     /// Returns (mnemonic, spendKeyHex, viewKeyHex, publicSpendKeyHex, publicViewKeyHex, primaryAddress)
@@ -190,71 +189,38 @@ protocol MoneroCrypto {
 
 // MARK: - Real Monero C++ Implementation
 
-/// Real implementation linking against the Monero C++ library via
-/// react-native-mymonero-core iOS bindings.
-///
-/// To enable: link `MyMoneroCore.xcframework` from
-/// `node_modules/react-native-mymonero-core/ios/MyMoneroCore.xcframework`
-/// into the Xcode project, then uncomment the import and implementation below.
+/// Typed seam: the Monero C++ library is not linked. Every method
+/// throws SecureMemoryError.moneroLibraryNotLinked; no external bridge, no secret.
 class MoneroCryptoReal: MoneroCrypto {
-    
+
     // MARK: - Properties
-    
+
     /// The nettype to use (MAINNET or STAGENET)
     private let nettype: String
-    
-    /// Reference to the MyMoneroCore native module (from react-native-mymonero-core)
-    /// This is accessed via the React Native bridge when running in-app.
-    /// For standalone native use, link the XCFramework directly.
+
+    /// Reference to the React Native bridge. Unused on the secret path; no
+    /// external Monero bridge package is called (ADR-0028).
     private weak var bridge: RCTBridge?
-    
+
     init(bridge: RCTBridge? = nil, nettype: String = "STAGENET") throws {
         self.nettype = nettype
         self.bridge = bridge
-        
-        // Verify the Monero library is available
-        // In production, this would check that MyMoneroCore.xcframework is linked
-        // For now, we allow initialization and fail at method call time if not linked
     }
-    
-    // MARK: - Helper: Call MyMoneroCore via React Native bridge
-    
-    /// Calls a MyMoneroCore C++ method through the React Native bridge.
-    /// This is used when the native module runs inside an RN app where
-    /// react-native-mymonero-core is already registered.
-    private func callMyMonero(_ method: String, _ args: [String]) throws -> String {
-        guard let bridge = bridge else {
-            throw SecureMemoryError.moneroLibraryNotLinked
-        }
-        
-        // This would call MyMoneroCore.callMyMonero(method, args) via the bridge
-        // Implementation requires the RN bridge to be set up with MyMoneroCore module
-        throw SecureMemoryError.moneroLibraryNotLinked
-    }
-    
+
     // MARK: - MoneroCrypto Protocol
-    
+
     func generateWallet(language: String, nettype: String) throws -> (String, String, String, String, String, String) {
-        // Call: bridge.generateWallet(language, nettype)
-        // Returns: { address, mnemonic, privateSpendKey, privateViewKey, publicSpendKey, publicViewKey, seed }
-        //
-        // Example JS: await bridge.generateWallet('English', 'MAINNET')
-        // Result: { address: '4...', mnemonic: 'word1 word2 ...', privateSpendKey: '64hex...', ... }
         throw SecureMemoryError.moneroLibraryNotLinked
     }
-    
+
     func deriveKeysFromMnemonic(_ mnemonic: String, nettype: String) throws -> (String, String, String, String, String) {
-        // Call: bridge.seedAndKeysFromMnemonic(mnemonic, nettype)
-        // Returns: { address, privateSpendKey, privateViewKey, publicSpendKey, publicViewKey, seed, mnemonicLanguage }
         throw SecureMemoryError.moneroLibraryNotLinked
     }
-    
+
     func createSubaddress(accountIndex: UInt32, label: String, spendKeyHex: String, viewKeyHex: String) throws -> (String, UInt32) {
-        // Monero subaddress creation requires the full wallet context
-        // This would use the C++ library's subaddress derivation
         throw SecureMemoryError.moneroLibraryNotLinked
     }
-    
+
     func createTransaction(
         destinationAddress: String,
         amountPiconero: String,
@@ -267,45 +233,35 @@ class MoneroCryptoReal: MoneroCrypto {
         restoreHeight: UInt64,
         nettype: String
     ) throws -> (String, String, String) {
-        // Call: bridge.createTransaction({...})
-        // Requires: unspentOuts (from LWS), randomOutsCb (callback to fetch decoys)
-        // Returns: { serialized_signed_tx, tx_hash, used_fee, ... }
         throw SecureMemoryError.moneroLibraryNotLinked
     }
-    
+
     func estimateFee(amountPiconero: String, priority: UInt8, nettype: String) throws -> String {
-        // Call: bridge.estimateTxFee(priority, feePerb, forkVersion)
-        // feePerb comes from the LWS (light wallet service)
         throw SecureMemoryError.moneroLibraryNotLinked
     }
-    
+
     func decodeAddress(_ address: String, nettype: String) throws -> (Bool, Bool, String) {
-        // Call: bridge.decodeAddress(address, nettype)
-        // Returns: { publicSpendKey, publicViewKey, paymentId, isSubaddress }
         throw SecureMemoryError.moneroLibraryNotLinked
     }
-    
+
     func getPrimaryAddress(spendKeyHex: String, viewKeyHex: String, nettype: String) throws -> String {
-        // Derive address from keys using the C++ library
         throw SecureMemoryError.moneroLibraryNotLinked
     }
-    
+
     func syncWithGateway(
         gatewayOnion: String,
         viewKeyHex: String,
         lastSyncHeight: UInt64,
         nettype: String
     ) throws -> (UInt64, [[String: Any]]) {
-        // Sync with AcceptXMR gateway using the view key
-        // This would scan the blockchain for transactions to this view key
         throw SecureMemoryError.moneroLibraryNotLinked
     }
 }
 
 // MARK: - Monero Crypto Placeholder
 
-/// Placeholder implementation used when the real Monero C++ library is not yet linked.
-/// All methods return dummy data. Replace with MoneroCryptoReal after library integration.
+/// Non-functional test scaffolding: dummy data only; never the real secret path.
+/// All methods return fixed dummy values.
 class MoneroCryptoPlaceholder: MoneroCrypto {
     
     func generateWallet(language: String, nettype: String) throws -> (String, String, String, String, String, String) {

@@ -1,0 +1,4 @@
+module SecureMemory {
+    header "SecureMemory-Swift.h"
+    export *
+}

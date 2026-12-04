@@ -106,8 +106,8 @@ function check(name, cond, detail) {
       }
       continue;
     }
-    check(`no react-native-mymonero-core import in ${rel}`,
-      !/react-native-mymonero-core/.test(f));
+    check(`no mymonero reference in ${rel}`,
+      !/mymonero/i.test(f));
     const hasTypedSeam = /MoneroLibraryNotLinkedError|moneroLibraryNotLinked/.test(f);
     check(`typed not-linked seam present in ${rel}`, hasTypedSeam);
     // Every MoneroCryptoReal method must throw the typed error, not a generic one.
@@ -131,8 +131,8 @@ function check(name, cond, detail) {
     !!swift && /moneroLibraryNotLinked/.test(swift));
   check('runner iOS SecureMemory.swift has @objc(SecureMemory)',
     !!swift && /@objc\(SecureMemory\)/.test(swift));
-  check('runner iOS SecureMemory.swift does not import mymonero',
-    !!swift && !/react-native-mymonero-core/.test(swift));
+  check('runner iOS SecureMemory.swift has no mymonero reference',
+    !!swift && !/mymonero/i.test(swift));
 }
 
 function extractRealBlock(src) {

@@ -40,12 +40,13 @@ import javax.crypto.spec.*
  * - 25-word mnemonic display/entry via native UI only
  * - Opaque handles for all secret references passed to/from JS
  *
- * Monero Integration:
- * Links against react-native-mymonero-core Android JNI bindings which wrap
- * the Monero C++ library (monero-core). To enable real Monero crypto:
- * 1. Add react-native-mymonero-core as a dependency in the app's build.gradle
- * 2. Link the monero-core C++ library via CMake
- * 3. Call the JNI methods declared below
+ * Monero Integration (ADR-0028):
+ * The real Monero C++ library is NOT linked in this build. MoneroCryptoReal
+ * is a typed "library not linked" seam: every method throws
+ * MoneroLibraryNotLinkedError. No wallet secret (mnemonic, seed, spend/view
+ * key, PIN) ever crosses to JavaScript, and no external Monero bridge package
+ * is used on the secret path. The non-functional MoneroCryptoPlaceholder
+ * produces dummy data for tests only.
  */
 class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
 
@@ -84,9 +85,8 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
     private var currentPromise: Promise? = null
     private var currentOperation: String? = null
 
-    // Real Monero C++ library interface via JNI
-    // These native methods link against the monero-core C++ library
-    // through react-native-mymonero-core's Android JNI bindings
+    // Monero crypto backend. In this build it is the typed "library not
+    // linked" seam; no external Monero bridge is used on the secret path.
     private val moneroCrypto: MoneroCrypto
 
     init {
@@ -737,37 +737,21 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
     // =========================================================================
 
     /**
-     * Real implementation linking against the Monero C++ library via
-     * react-native-mymonero-core Android JNI bindings.
-     *
-     * To enable:
-     * 1. Add react-native-mymonero-core to app/build.gradle dependencies
-     * 2. Configure CMake to link against monero-core C++ library
-     * 3. Load the native library: System.loadLibrary("mymonero")
-     * 4. Declare and implement the JNI native methods below
+     * Typed seam: the Monero C++ library is not linked. Every method
+     * throws [MoneroLibraryNotLinkedError]; no external bridge, no secret.
      */
     private class MoneroCryptoReal : MoneroCrypto {
-        init {
-            // Load the monero-core native library
-            // System.loadLibrary("mymonero") // Uncomment when library is built
-        }
 
         override fun generateWallet(language: String, nettype: String): MoneroWalletResult {
-            // JNI call: mymonero_generate_wallet(language, nettype)
-            // Returns JSON: { address, mnemonic, privateSpendKey, privateViewKey, publicSpendKey, publicViewKey, seed }
-            // Parse and return: (mnemonic, privateSpendKey, privateViewKey, publicSpendKey, publicViewKey, address)
-            throw UnsupportedOperationException("Monero C++ library not linked. Link react-native-mymonero-core JNI bindings.")
+            throw MoneroLibraryNotLinkedError()
         }
 
         override fun deriveKeysFromMnemonic(mnemonic: String, nettype: String): MoneroKeysResult {
-            // JNI call: mymonero_seed_and_keys_from_mnemonic(mnemonic, nettype)
-            // Returns JSON: { address, privateSpendKey, privateViewKey, publicSpendKey, publicViewKey, seed, mnemonicLanguage }
-            throw UnsupportedOperationException("Monero C++ library not linked. Link react-native-mymonero-core JNI bindings.")
+            throw MoneroLibraryNotLinkedError()
         }
 
         override fun createSubaddress(accountIndex: Int, label: String, spendKeyHex: String, viewKeyHex: String): Pair<String, Int> {
-            // JNI call: mymonero_create_subaddress(accountIndex, spendKeyHex, viewKeyHex)
-            throw UnsupportedOperationException("Monero C++ library not linked. Link react-native-mymonero-core JNI bindings.")
+            throw MoneroLibraryNotLinkedError()
         }
 
         override fun createTransaction(
@@ -775,35 +759,36 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
             spendKeyHex: String, viewKeyHex: String, publicSpendKeyHex: String, publicViewKeyHex: String,
             restoreHeight: Long, nettype: String
         ): Triple<String, String, String> {
-            // JNI call: mymonero_create_transaction(...)
-            // Requires: unspentOuts (from LWS), randomOutsCb (callback to fetch decoys)
-            // Returns JSON: { serialized_signed_tx, tx_hash, used_fee, ... }
-            throw UnsupportedOperationException("Monero C++ library not linked. Link react-native-mymonero-core JNI bindings.")
+            throw MoneroLibraryNotLinkedError()
         }
 
         override fun estimateFee(amountPiconero: String, priority: Int, nettype: String): String {
-            // JNI call: mymonero_estimate_tx_fee(priority, feePerb, forkVersion)
-            // feePerb comes from the LWS (light wallet service)
-            throw UnsupportedOperationException("Monero C++ library not linked. Link react-native-mymonero-core JNI bindings.")
+            throw MoneroLibraryNotLinkedError()
         }
 
         override fun decodeAddress(address: String, nettype: String): Triple<Boolean, Boolean, String> {
-            // JNI call: mymonero_decode_address(address, nettype)
-            // Returns JSON: { publicSpendKey, publicViewKey, paymentId, isSubaddress }
-            throw UnsupportedOperationException("Monero C++ library not linked. Link react-native-mymonero-core JNI bindings.")
+            throw MoneroLibraryNotLinkedError()
         }
 
         override fun syncWithGateway(gatewayOnion: String, viewKeyHex: String, lastSyncHeight: Long, nettype: String): Pair<Long, List<Map<String, Any>>> {
-            // Sync with AcceptXMR gateway using view key
-            // Scans blockchain for transactions to this view key
-            throw UnsupportedOperationException("Monero C++ library not linked. Link react-native-mymonero-core JNI bindings.")
+            throw MoneroLibraryNotLinkedError()
         }
     }
+
+    /**
+     * Thrown by [MoneroCryptoReal] because the Monero C++ library is not
+     * linked in this build. No silent fallback; no external bridge on the
+     * secret path (ADR-0028).
+     */
+    private class MoneroLibraryNotLinkedError(
+        message: String = "Monero C++ library not linked; secret path unavailable (ADR-0028)."
+    ) : Exception(message)
 
     // =========================================================================
     // Monero Crypto Placeholder
     // =========================================================================
 
+    /** Non-functional test scaffolding: dummy data only; never the real secret path. */
     private class MoneroCryptoPlaceholder : MoneroCrypto {
         override fun generateWallet(language: String, nettype: String): MoneroWalletResult {
             // Placeholder: Generate 25 words from Monero wordlist
