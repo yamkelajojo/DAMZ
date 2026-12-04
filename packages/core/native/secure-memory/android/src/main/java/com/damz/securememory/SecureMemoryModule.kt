@@ -1,4 +1,4 @@
-package com.damz.customer.securememory
+package com.damz.securememory
 
 import android.app.Activity
 import android.content.Context

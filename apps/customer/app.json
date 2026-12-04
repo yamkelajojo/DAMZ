@@ -14,7 +14,12 @@
     "assetBundlePatterns": ["**/*"],
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.damz.customer"
+      "bundleIdentifier": "com.damz.customer",
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "DAMZ uses Face ID to protect your wallet and identity keys.",
+        "NSLocationWhenInUseUsageDescription": "DAMZ uses your location to verify delivery proximity.",
+        "NSCameraUsageDescription": "DAMZ uses the camera to capture delivery proof photos."
+      }
     },
     "android": {
       "adaptiveIcon": {
@@ -36,7 +41,8 @@
           "useSQLCipher": true
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "../../packages/core/plugins/secure-memory/withSecureMemory.ts"
     ],
     "experiments": {
       "typedRoutes": true

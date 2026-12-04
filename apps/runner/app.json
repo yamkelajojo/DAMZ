@@ -7,11 +7,25 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.damz.runner"
+      "bundleIdentifier": "com.damz.runner",
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "DAMZ uses Face ID to protect your wallet and identity keys.",
+        "NSLocationWhenInUseUsageDescription": "DAMZ uses your location to verify delivery proximity.",
+        "NSCameraUsageDescription": "DAMZ uses the camera to capture delivery proof photos."
+      }
     },
     "android": {
       "package": "com.damz.runner",
-      "permissions": ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"]
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "CAMERA",
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_SPECIAL_USE",
+        "POST_NOTIFICATIONS"
+      ]
     },
     "plugins": [
       "expo-router",
@@ -22,7 +36,11 @@
           "useSQLCipher": true
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+          "../../packages/core/plugins/secure-memory/withSecureMemory.ts",
+          { "secureMemoryPackage": "com.damz.runner.securememory.SecureMemoryPackage" }
+        ]
     ],
     "experiments": {
       "typedRoutes": true
