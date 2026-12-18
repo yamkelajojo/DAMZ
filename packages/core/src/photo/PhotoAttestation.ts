@@ -64,11 +64,15 @@ export class PhotoAttestation {
   }
 
   async initialize(): Promise<void> {
-    // Generate a hardware key if one is not present yet. Hardware attestation
-    // of that key happens during `enroll()` with a server-issued challenge.
+    if (!(await PhotoAttest.isHardwareSupported())) {
+      throw new Error('Photo signing requires supported hardware-backed keys.');
+    }
+
     const hasKey = await PhotoAttest.hasKey(this.keyAlias);
     if (!hasKey) {
-      await PhotoAttest.generateKey(this.keyAlias);
+      throw new Error(
+        'Photo signing key is not enrolled. Complete server-issued hardware-attestation enrollment before signing.',
+      );
     }
   }
 

@@ -12,7 +12,8 @@ use std::{
 
 use anyhow::{Context, Result};
 use axum::{
-    extract::{State},
+    body::Bytes,
+    extract::State,
     http::{header::HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -20,7 +21,6 @@ use axum::{
 };
 use parking_lot::RwLock;
 use serde::Deserialize;
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool};
 use tokio::net::TcpListener;
 use tracing::{error, info};
 use uuid::Uuid;
@@ -40,9 +40,7 @@ mod models;
 #[derive(Clone)]
 struct AppState {
     db: Pool,
-    #[allow(dead_code)]
     nonce_cache: Arc<RwLock<HashMap<String, i64>>>, // nonce -> expiry timestamp
-    #[allow(dead_code)]
     admin_did: String,
 }
 
@@ -63,6 +61,9 @@ impl AppState {
 #[derive(Debug, Deserialize)]
 struct DisputeSubmit {
     order_id: String,
+    /// The Runner the order was placed with. The Admin never holds order data,
+    /// so the Customer's draft is the only source for this value.
+    runner_did: String,
     reason: String,
     proof_cid: Option<String>,
 }
@@ -123,6 +124,12 @@ impl ApiError {
             message: message.to_string(),
         }
     }
+    fn unavailable(message: &str) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: message.to_string(),
+        }
+    }
 }
 
 impl IntoResponse for ApiError {
@@ -150,9 +157,20 @@ fn now_secs() -> i64 {
 // Authentication
 // ---------------------------------------------------------------------------
 
-fn authenticate_request(
+/// Upper bound on the in-memory replay cache. Entries expire after ten
+/// minutes, but without a cap a caller could grow it unboundedly.
+const MAX_NONCE_CACHE_ENTRIES: usize = 100_000;
+
+fn authenticate_request(headers: &HeaderMap, state: &AppState) -> Result<String, ApiError> {
+    authenticate_with_extra(headers, state, &[])
+}
+
+/// `signed_extra` is exactly what the client appended after `timestamp ||
+/// nonce`: the raw request body, or the app role on wipe routes.
+fn authenticate_with_extra(
     headers: &HeaderMap,
     state: &AppState,
+    signed_extra: &[u8],
 ) -> Result<String, ApiError> {
     let did = headers
         .get("X-DAMZ-DID")
@@ -181,27 +199,35 @@ fn authenticate_request(
         return Err(ApiError::unauthorized("timestamp outside ±5 min window"));
     }
 
+    // Verify the signature BEFORE recording the nonce. The previous order let
+    // an unauthenticated caller fill the replay cache with arbitrary nonces.
+    verify_did_signature(did, signature, timestamp, nonce, signed_extra).map_err(|e| {
+        ApiError::unauthorized(&format!("signature verification failed: {}", e))
+    })?;
+
     // Replay protection: nonce not seen recently
     let mut nonces = state.nonce_cache.write();
     if nonces.contains_key(nonce) {
         return Err(ApiError::unauthorized("nonce already used"));
     }
+    if nonces.len() >= MAX_NONCE_CACHE_ENTRIES {
+        nonces.retain(|_, expiry| *expiry > now);
+        if nonces.len() >= MAX_NONCE_CACHE_ENTRIES {
+            return Err(ApiError::unavailable("nonce cache is full; retry later"));
+        }
+    }
     nonces.insert(nonce.to_string(), now + 600); // 10 min TTL
-
-    // Verify DID signature (empty body for sync endpoints)
-    verify_did_signature(did, signature, timestamp, nonce, &[]).map_err(|e| {
-        ApiError::unauthorized(&format!("signature verification failed: {}", e))
-    })?;
 
     Ok(did.to_string())
 }
 
+/// Wipe routes sign `timestamp || nonce || app_role || body`: the role binds the
+/// request to one app queue and the body (empty for GET) binds its content.
 fn authenticate_wipe_request(
     headers: &HeaderMap,
     state: &AppState,
+    body: &[u8],
 ) -> Result<(String, String), ApiError> {
-    let did = authenticate_request(headers, state)?;
-
     let app_role = headers
         .get("X-DAMZ-App")
         .and_then(|v| v.to_str().ok())
@@ -210,6 +236,13 @@ fn authenticate_wipe_request(
     if app_role != "customer" && app_role != "runner" {
         return Err(ApiError::unauthorized("invalid X-DAMZ-App value"));
     }
+
+    // The role is part of the signed payload (SPEC §5.1), so a captured request
+    // cannot be replayed against the other app's queue by editing the header.
+    let mut signed = Vec::with_capacity(app_role.len() + body.len());
+    signed.extend_from_slice(app_role.as_bytes());
+    signed.extend_from_slice(body);
+    let did = authenticate_with_extra(headers, state, &signed)?;
 
     Ok((did, app_role.to_string()))
 }
@@ -224,7 +257,8 @@ async fn sync_strikes(
     headers: HeaderMap,
     axum::extract::Query(params): axum::extract::Query<HashMap<String, String>>,
 ) -> Response {
-    let _did = match authenticate_request(&headers, &state) {
+    // A strike is only visible to the Customer it was issued to.
+    let did = match authenticate_request(&headers, &state) {
         Ok(d) => d,
         Err(e) => return e.into_response(),
     };
@@ -237,7 +271,8 @@ async fn sync_strikes(
         .and_then(|v| v.parse().ok())
         .unwrap_or(50);
 
-    match sqlx::query_as::<_, StrikeRow>("SELECT id, subject_did, reason, issued_at, revoked_at, notes FROM strikes ORDER BY issued_at DESC LIMIT ? OFFSET ?")
+    match sqlx::query_as::<_, StrikeRow>("SELECT id, subject_did, reason, issued_at, revoked_at, notes FROM strikes WHERE subject_did = ? ORDER BY issued_at DESC LIMIT ? OFFSET ?")
+        .bind(&did)
         .bind(limit)
         .bind(cursor)
         .fetch_all(&state.db)
@@ -393,12 +428,24 @@ async fn sync_wipe(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Response {
-    let (did, app_role) = match authenticate_wipe_request(&headers, &state) {
+    let (did, app_role) = match authenticate_wipe_request(&headers, &state, &[]) {
         Ok(d) => d,
         Err(e) => return e.into_response(),
     };
 
     let now = now_secs();
+
+    // Expire unfinished commands past their deadline: an accepted-but-abandoned
+    // job must not block a later command through the unique active index.
+    if let Err(e) = sqlx::query(
+        "UPDATE wipe_pending SET status = 'expired' WHERE status IN ('pending', 'accepted') AND expires_at <= ?",
+    )
+    .bind(now)
+    .execute(&state.db)
+    .await
+    {
+        error!(error = %e, "expire wipe commands failed");
+    }
 
     match sqlx::query_as::<_, WipeRow>("SELECT id, target_did, target_app, scope, reason_code, nonce, issued_at, expires_at, status, accepted_at, completed_at, requested_by, command_signature FROM wipe_pending WHERE target_did = ? AND target_app = ? AND status = 'pending' AND expires_at > ? LIMIT 1")
         .bind(&did)
@@ -412,6 +459,9 @@ async fn sync_wipe(
             "target_did": w.target_did,
             "target_app": w.target_app,
             "scope": w.scope,
+            // Required: the target reconstructs the signed payload from these
+            // fields, so omitting reason_code made verification impossible.
+            "reason_code": w.reason_code,
             "issued_at": w.issued_at,
             "expires_at": w.expires_at,
             "nonce": w.nonce,
@@ -435,12 +485,26 @@ async fn sync_wipe(
 async fn submit_dispute(
     State(state): State<AppState>,
     headers: HeaderMap,
-    axum::Json(payload): axum::Json<DisputeSubmit>,
+    body: Bytes,
 ) -> Response {
-    let did = match authenticate_request(&headers, &state) {
+    let did = match authenticate_with_extra(&headers, &state, &body) {
         Ok(d) => d,
         Err(e) => return e.into_response(),
     };
+    let payload: DisputeSubmit = match serde_json::from_slice(&body) {
+        Ok(payload) => payload,
+        Err(_) => return ApiError::bad_request("invalid dispute JSON").into_response(),
+    };
+    if payload.order_id.trim().is_empty() {
+        return ApiError::bad_request("order_id is required").into_response();
+    }
+    if !payload.runner_did.starts_with("did:key:z6Mk") {
+        return ApiError::bad_request("runner_did must be an Ed25519 did:key").into_response();
+    }
+    if !matches!(payload.reason.as_str(), "non_delivery" | "wrong_item" | "other") {
+        return ApiError::bad_request("invalid dispute reason").into_response();
+    }
+
     let id = Uuid::new_v4().to_string();
     let now = now_secs();
 
@@ -448,7 +512,7 @@ async fn submit_dispute(
         .bind(&id)
         .bind(&payload.order_id)
         .bind(&did)
-        .bind(&did)
+        .bind(&payload.runner_did)
         .bind(&payload.reason)
         .bind(&payload.proof_cid)
         .bind(now)
@@ -473,12 +537,19 @@ async fn share_proof_key(
     State(state): State<AppState>,
     headers: HeaderMap,
     axum::extract::Path(dispute_id): axum::extract::Path<String>,
-    axum::Json(payload): axum::Json<ProofKeyShare>,
+    body: Bytes,
 ) -> Response {
-    let did = match authenticate_request(&headers, &state) {
+    let did = match authenticate_with_extra(&headers, &state, &body) {
         Ok(d) => d,
         Err(e) => return e.into_response(),
     };
+    let payload: ProofKeyShare = match serde_json::from_slice(&body) {
+        Ok(payload) => payload,
+        Err(_) => return ApiError::bad_request("invalid proof-key JSON").into_response(),
+    };
+    if payload.proof_key.trim().is_empty() {
+        return ApiError::bad_request("proof_key is required").into_response();
+    }
 
     match sqlx::query_as::<_, DisputeRow>("SELECT id, order_id, customer_did, runner_did, reason, proof_cid, status, created_at, resolved_at, admin_notes FROM disputes WHERE id = ?")
         .bind(&dispute_id)
@@ -494,10 +565,10 @@ async fn share_proof_key(
             }
 
             match sqlx::query("UPDATE disputes SET proof_key = ? WHERE id = ?")
-        .bind(&payload.proof_key)
-        .bind(&dispute_id)
-        .execute(&state.db)
-        .await
+                .bind(&payload.proof_key)
+                .bind(&dispute_id)
+                .execute(&state.db)
+                .await
             {
                 Ok(_) => axum::Json(serde_json::json!({
                     "status": "ok",
@@ -522,11 +593,17 @@ async fn share_proof_key(
 async fn claim_runner(
     State(state): State<AppState>,
     headers: HeaderMap,
-    axum::Json(_payload): axum::Json<RunnerClaim>,
+    body: Bytes,
 ) -> Response {
-    let did = match authenticate_request(&headers, &state) {
+    let did = match authenticate_with_extra(&headers, &state, &body) {
         Ok(d) => d,
         Err(e) => return e.into_response(),
+    };
+    // The registry entry is pre-created by the Admin; the claim payload is
+    // parsed for shape but cannot override the DID, onion or approval state.
+    let _payload: RunnerClaim = match serde_json::from_slice(&body) {
+        Ok(payload) => payload,
+        Err(_) => return ApiError::bad_request("invalid runner claim JSON").into_response(),
     };
     let now = now_secs();
 
@@ -538,11 +615,30 @@ async fn claim_runner(
         .execute(&state.db)
         .await
     {
-        Ok(_) => axum::Json(serde_json::json!({
+        Ok(result) if result.rows_affected() > 0 => axum::Json(serde_json::json!({
             "status": "claimed",
             "runner_did": did,
         }))
         .into_response(),
+        Ok(_) => match sqlx::query_scalar::<_, Option<i64>>(
+            "SELECT approved_at FROM runner_registry WHERE runner_did = ? AND id = ?",
+        )
+        .bind(&did)
+        .bind(&did)
+        .fetch_optional(&state.db)
+        .await
+        {
+            Ok(Some(_)) => axum::Json(serde_json::json!({
+                "status": "already-claimed",
+                "runner_did": did,
+            }))
+            .into_response(),
+            Ok(None) => ApiError::not_found("runner not registered").into_response(),
+            Err(e) => {
+                error!(error = %e, "fetch runner claim failed");
+                StatusCode::INTERNAL_SERVER_ERROR.into_response()
+            }
+        },
         Err(e) => {
             error!(error = %e, "claim runner failed");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -587,11 +683,15 @@ async fn wipe_ack(
     State(state): State<AppState>,
     headers: HeaderMap,
     axum::extract::Path(wipe_id): axum::extract::Path<String>,
-    axum::Json(payload): axum::Json<WipeAck>,
+    body: Bytes,
 ) -> Response {
-    let (did, app_role) = match authenticate_wipe_request(&headers, &state) {
+    let (did, app_role) = match authenticate_wipe_request(&headers, &state, &body) {
         Ok(d) => d,
         Err(e) => return e.into_response(),
+    };
+    let payload: WipeAck = match serde_json::from_slice(&body) {
+        Ok(payload) => payload,
+        Err(_) => return ApiError::bad_request("invalid wipe acknowledgement JSON").into_response(),
     };
 
     match sqlx::query_as::<_, WipeRow>("SELECT id, target_did, target_app, scope, reason_code, nonce, issued_at, expires_at, status, accepted_at, completed_at, requested_by, command_signature FROM wipe_pending WHERE id = ?")
@@ -606,42 +706,47 @@ async fn wipe_ack(
             if wipe.nonce != payload.nonce {
                 return ApiError::bad_request("nonce mismatch").into_response();
             }
-            if wipe.status != "pending" && wipe.status != "accepted" {
-                return ApiError::bad_request("wipe command not in ackable state").into_response();
-            }
 
             let now = now_secs();
-            let status = match payload.status.as_str() {
-                "accepted" => {
-                    if wipe.status == "accepted" {
-                        return ApiError::bad_request("already accepted").into_response();
-                    }
-                    "accepted"
+            if wipe.status != "completed" && wipe.expires_at <= now {
+                return ApiError::bad_request("wipe command expired").into_response();
+            }
+
+            // Legal transitions only: pending -> accepted -> completed, plus
+            // pending -> completed when the `accepted` receipt was lost.
+            match (wipe.status.as_str(), payload.status.as_str()) {
+                ("pending", "accepted") | ("pending", "completed") | ("accepted", "completed") => {}
+                ("accepted", "accepted") => {
+                    return ApiError::bad_request("already accepted").into_response()
                 }
-                "completed" => {
-                    if wipe.status == "completed" {
-                        return ApiError::bad_request("already completed").into_response();
-                    }
-                    "completed"
+                ("completed", _) => {
+                    return ApiError::bad_request("already completed").into_response()
+                }
+                (_, "accepted") | (_, "completed") => {
+                    return ApiError::bad_request("wipe command not in ackable state")
+                        .into_response()
                 }
                 _ => return ApiError::bad_request("invalid status").into_response(),
+            }
+
+            let result = if payload.status == "accepted" {
+                sqlx::query("UPDATE wipe_pending SET status = 'accepted', accepted_at = ? WHERE id = ?")
+                    .bind(now)
+                    .bind(&wipe_id)
+                    .execute(&state.db)
+                    .await
+            } else {
+                sqlx::query("UPDATE wipe_pending SET status = 'completed', completed_at = ?, accepted_at = COALESCE(accepted_at, ?) WHERE id = ?")
+                    .bind(now)
+                    .bind(now)
+                    .bind(&wipe_id)
+                    .execute(&state.db)
+                    .await
             };
 
-            let column = match status {
-                "accepted" => "accepted_at",
-                "completed" => "completed_at",
-                _ => return ApiError::bad_request("invalid status").into_response(),
-            };
-
-            match sqlx::query(&format!("UPDATE wipe_pending SET status = ?, {} = ? WHERE id = ?", column))
-        .bind(status)
-        .bind(now)
-        .bind(&wipe_id)
-        .execute(&state.db)
-        .await
-            {
+            match result {
                 Ok(_) => axum::Json(serde_json::json!({
-                    "status": status,
+                    "status": payload.status,
                     "nonce": wipe.nonce,
                 }))
                 .into_response(),
@@ -654,6 +759,56 @@ async fn wipe_ack(
         Ok(None) => ApiError::not_found("wipe command not found").into_response(),
         Err(e) => {
             error!(error = %e, "fetch wipe command failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+/// GET /admin/wipes — Admin-only listing of recent wipe commands.
+///
+/// The target-facing `/sync/wipe` route deliberately reveals only the caller's
+/// own command; the dashboard must not impersonate a target app to list them.
+async fn admin_list_wipes(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let did = match authenticate_request(&headers, &state) {
+        Ok(d) => d,
+        Err(e) => return e.into_response(),
+    };
+    if did != state.admin_did {
+        return ApiError::forbidden("admin DID required").into_response();
+    }
+
+    match sqlx::query_as::<_, WipeRow>("SELECT id, target_did, target_app, scope, reason_code, nonce, issued_at, expires_at, status, accepted_at, completed_at, requested_by, command_signature FROM wipe_pending ORDER BY issued_at DESC LIMIT 100")
+        .fetch_all(&state.db)
+        .await
+    {
+        Ok(wipes) => axum::Json(serde_json::json!({ "data": wipes })).into_response(),
+        Err(e) => {
+            error!(error = %e, "list wipe commands failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+/// GET /admin/disputes — Admin-only listing of every dispute.
+///
+/// `/sync/disputes` is scoped to the caller's own DID; the Admin needs the
+/// whole queue to adjudicate it.
+async fn admin_list_disputes(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let did = match authenticate_request(&headers, &state) {
+        Ok(d) => d,
+        Err(e) => return e.into_response(),
+    };
+    if did != state.admin_did {
+        return ApiError::forbidden("admin DID required").into_response();
+    }
+
+    match sqlx::query_as::<_, DisputeRow>("SELECT id, order_id, customer_did, runner_did, reason, proof_cid, status, created_at, resolved_at, admin_notes FROM disputes ORDER BY created_at DESC LIMIT 100")
+        .fetch_all(&state.db)
+        .await
+    {
+        Ok(disputes) => axum::Json(serde_json::json!({ "data": disputes })).into_response(),
+        Err(e) => {
+            error!(error = %e, "list disputes failed");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
@@ -679,12 +834,14 @@ fn router(state: AppState) -> Router {
         .route("/sync/directory", get(sync_directory))
         .route("/sync/disputes", get(sync_disputes))
         .route("/sync/wipe", get(sync_wipe))
+        .route("/admin/wipes", get(admin_list_wipes))
+        .route("/admin/disputes", get(admin_list_disputes))
         // Write endpoints
         .route("/disputes", post(submit_dispute))
-        .route("/disputes/{id}/proof-key", post(share_proof_key))
+        .route("/disputes/:id/proof-key", post(share_proof_key))
         .route("/runners/claim", post(claim_runner))
         .route("/runners/me", get(runner_me))
-        .route("/sync/wipe/{id}/ack", post(wipe_ack))
+        .route("/sync/wipe/:id/ack", post(wipe_ack))
         // Health
         .route("/health", get(health))
         .with_state(state)
@@ -709,27 +866,10 @@ async fn main() -> Result<()> {
         .and_then(|s| s.parse().ok())
         .unwrap_or(3002);
 
-    let database_url = std::env::var("DATABASE_URL")
-        .context("DATABASE_URL required (e.g. sqlite:///var/lib/damz/admin.db)")?;
-
-    let db_encryption_key = std::env::var("DB_ENCRYPTION_KEY")
-        .context("DB_ENCRYPTION_KEY required (32-byte hex)")?;
-
     let admin_did = std::env::var("ADMIN_DID")
         .context("ADMIN_DID required")?;
 
-    // Connect to database with SQLCipher key via PRAGMA
-    let mut options = database_url
-        .parse::<SqliteConnectOptions>()?
-        .create_if_missing(true);
-
-    options = options
-        .pragma("key".to_string(), format!("x'{}'", db_encryption_key))
-        .pragma("cipher".to_string(), "sqlcipher".to_string());
-
-    let pool = SqlitePool::connect_with(options)
-        .await
-        .context("connect to database")?;
+    let pool = db::connect_from_env().await?;
 
     // Initialize schema
     init_database(&pool).await.context("init database schema")?;
@@ -771,4 +911,142 @@ async fn main() -> Result<()> {
 
 async fn shutdown_signal() {
     tokio::signal::ctrl_c().await.ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::to_bytes, extract::Query, http::HeaderValue};
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine;
+    use ed25519_dalek::{Signer, SigningKey};
+    use sqlx::sqlite::SqlitePoolOptions;
+    use std::collections::HashMap;
+
+    fn signing_key() -> SigningKey {
+        SigningKey::from_bytes(&[9u8; 32])
+    }
+
+    fn did_for(key: &SigningKey) -> String {
+        let mut fingerprint = vec![0xed, 0x01];
+        fingerprint.extend_from_slice(key.verifying_key().as_bytes());
+        format!("did:key:z{}", bs58::encode(fingerprint).into_string())
+    }
+
+    fn claim_headers(
+        did: &str,
+        timestamp: i64,
+        nonce: &str,
+        body: &str,
+        key: &SigningKey,
+    ) -> HeaderMap {
+        let mut payload = timestamp.to_le_bytes().to_vec();
+        payload.extend_from_slice(nonce.as_bytes());
+        payload.extend_from_slice(body.as_bytes());
+        let signature = STANDARD.encode(key.sign(&payload).to_bytes());
+
+        let mut headers = HeaderMap::new();
+        headers.insert("X-DAMZ-DID", HeaderValue::from_str(did).unwrap());
+        headers.insert("X-DAMZ-Signature", HeaderValue::from_str(&signature).unwrap());
+        headers.insert(
+            "X-DAMZ-Timestamp",
+            HeaderValue::from_str(&timestamp.to_string()).unwrap(),
+        );
+        headers.insert("X-DAMZ-Nonce", HeaderValue::from_str(nonce).unwrap());
+        headers
+    }
+
+    async fn claim_state(did: &str) -> AppState {
+        let db = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        init_database(&db).await.unwrap();
+        sqlx::query(
+            "INSERT INTO runner_registry (id, runner_did, display_name, onion_address) VALUES (?, ?, ?, ?)",
+        )
+        .bind(did)
+        .bind(did)
+        .bind("Test Runner")
+        .bind("testrunner.onion")
+        .execute(&db)
+        .await
+        .unwrap();
+        AppState::new(db, "did:key:zTestAdmin".to_string())
+    }
+
+    async fn claim_response(
+        state: &AppState,
+        did: &str,
+        key: &SigningKey,
+        nonce: &str,
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let timestamp = now_secs();
+        let headers = claim_headers(did, timestamp, nonce, body, key);
+        let response = claim_runner(State(state.clone()), headers, Bytes::from(body.to_string()))
+            .await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let json = serde_json::from_slice(&bytes).unwrap();
+        (status, json)
+    }
+
+    #[tokio::test]
+    async fn runner_claim_is_idempotent_and_reports_already_claimed() {
+        let key = signing_key();
+        let did = did_for(&key);
+        let state = claim_state(&did).await;
+        let body = format!(
+            r#"{{"runner_did":"{}","display_name":"Test Runner","onion_address":"testrunner.onion"}}"#,
+            did
+        );
+
+        let (first_status, first) = claim_response(&state, &did, &key, "claim-test-1", &body).await;
+        assert_eq!(first_status, StatusCode::OK);
+        assert_eq!(first["status"], "claimed");
+
+        let approved: Option<i64> =
+            sqlx::query_scalar("SELECT approved_at FROM runner_registry WHERE runner_did = ?")
+                .bind(&did)
+                .fetch_one(&state.db)
+                .await
+                .unwrap();
+        assert!(approved.is_some());
+
+        let headers = claim_headers(&did, now_secs(), "directory-test-1", "", &key);
+        let params = HashMap::from([
+            ("cursor".to_string(), "0".to_string()),
+            ("limit".to_string(), "50".to_string()),
+        ]);
+        let response = sync_directory(State(state.clone()), headers, Query(params)).await;
+        let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        let directory: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(directory["data"].as_array().unwrap().iter().any(|entry| {
+            entry["runner_did"] == did && !entry["approved_at"].is_null()
+        }));
+
+        let (second_status, second) =
+            claim_response(&state, &did, &key, "claim-test-2", &body).await;
+        assert_eq!(second_status, StatusCode::OK);
+        assert_eq!(second["status"], "already-claimed");
+    }
+
+    #[tokio::test]
+    async fn runner_claim_rejects_unregistered_did() {
+        let key = signing_key();
+        let did = did_for(&key);
+        let state = claim_state(&did).await;
+        let other_key = SigningKey::from_bytes(&[10u8; 32]);
+        let other_did = did_for(&other_key);
+        let body = format!(
+            r#"{{"runner_did":"{}","display_name":"Other Runner","onion_address":"other.onion"}}"#,
+            other_did
+        );
+
+        let (status, _) =
+            claim_response(&state, &other_did, &other_key, "claim-test-3", &body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
 }

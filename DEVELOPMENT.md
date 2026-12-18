@@ -71,7 +71,8 @@ operations and Ed25519-to-X25519 derivation. Its `index.js` installs the native
 crypto runtime before Expo Router starts, and Metro maps Noble's `crypto`
 import to that native implementation. Build Runner as a development client;
 Expo Go does not include this native dependency. Rebuild Runner after changing
-QuickCrypto, Nitro Modules, or its native config.
+QuickCrypto, Nitro Modules, adding a native module such as `expo-sensors` or
+`@realreel/photo-attest`, or changing its native config.
 
 To enable the Runner's encrypted payment inbox during local development, copy
 `apps/runner/.env.example` to `apps/runner/.env` and set the public relay v3
@@ -86,6 +87,33 @@ starts Tor, and displays the DID and relay recipient hash for payment setup.
 The inbox polls while the app is open and checks again when it returns to the
 foreground; iOS can suspend polling in the background, so this is not an APNs
 push notification.
+
+Runner photo signing uses the `@realreel/photo-attest` native module. Its
+development build requires the module's config plugin, iOS 16.4+, Android API
+28+, and JitPack (configured in `apps/runner/app.json`; the installed Expo
+build-properties plugin currently enforces iOS 16.4). Signing also requires
+a leaf-first PEM certificate chain issued for the device's hardware key by a
+trusted enrollment CA. This repository does not include that CA/enrollment
+service, so do not substitute a self-signed or placeholder certificate. The
+chain is public certificate data, but it is device-key-specific; set
+`EXPO_PUBLIC_DAMZ_PHOTO_CERT_CHAIN` only after enrollment has issued the matching
+chain. Expo embeds this value in the app bundle, so this variable is suitable
+only for a single-device development build, not a shared multi-Runner release.
+The upstream reference enrollment flow also assumes a server-side signing-key
+registry and user UUID; DAMZ is accountless and has no such service. A
+privacy-compatible issuer and per-device chain provisioning flow must be chosen
+before photo signing can be enabled for general installs.
+
+### Managed Android wipe smoke-check
+
+The Runner checks for a signed Admin wipe command automatically at startup.
+A valid command is destructive: it removes this installation's DAMZ app-private
+identity, database, keys, and caches. Before testing, use a disposable managed
+Android installation and record its current public Runner DID. After the Admin
+reports the completion receipt, open Runner again and confirm that it creates a
+different DID. This is app-data erasure only, not a device factory reset or proof
+of forensic sanitization. Never run this check on an installation containing
+data you need to keep.
 
 Gateway-to-Runner payment notifications remain disabled by default. After the
 Gateway auth/replay checks, Runner durable replay checks, and Rust/TypeScript

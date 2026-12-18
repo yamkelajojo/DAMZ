@@ -3,9 +3,56 @@
 //! Creates the six Admin tables and verifies no order/message/proof data leaks.
 
 use anyhow::{Context, Result};
-use sqlx::sqlite::SqlitePool;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool};
 
 pub type Pool = SqlitePool;
+
+/// Connect to the Admin database using `DATABASE_URL` and `DB_ENCRYPTION_KEY`.
+///
+/// `PRAGMA key` is a silent no-op unless the SQLite build is actually
+/// SQLCipher, which would leave the database in plaintext while
+/// `DB_ENCRYPTION_KEY` suggests otherwise. Refuse to continue unless
+/// `DAMZ_ALLOW_PLAINTEXT_DB=1` is explicitly set for local development.
+pub async fn connect_from_env() -> Result<Pool> {
+    let database_url =
+        std::env::var("DATABASE_URL").context("DATABASE_URL required (e.g. sqlite:///var/lib/damz/admin.db)")?;
+    let db_encryption_key =
+        std::env::var("DB_ENCRYPTION_KEY").context("DB_ENCRYPTION_KEY required (32-byte hex)")?;
+
+    // sqlx pastes pragma values into the SQL verbatim. SQLCipher expects the
+    // raw key as a *string* containing x'…' (PRAGMA key = "x'…'"), not as a
+    // bare blob literal, which SQLite rejects with a syntax error.
+    let options = database_url
+        .parse::<SqliteConnectOptions>()?
+        .create_if_missing(true)
+        .pragma("key".to_string(), format!("\"x'{}'\"", db_encryption_key));
+
+    let pool = SqlitePool::connect_with(options)
+        .await
+        .context("connect to database")?;
+
+    let cipher_version: Option<(String,)> = sqlx::query_as("PRAGMA cipher_version")
+        .fetch_optional(&pool)
+        .await
+        .context("read SQLCipher version")?;
+    let cipher_version = cipher_version.map(|(version,)| version).unwrap_or_default();
+
+    if cipher_version.trim().is_empty() {
+        if std::env::var("DAMZ_ALLOW_PLAINTEXT_DB").ok().as_deref() == Some("1") {
+            tracing::warn!(
+                "SQLCipher is unavailable and DAMZ_ALLOW_PLAINTEXT_DB=1: the Admin database is NOT encrypted. Development only."
+            );
+        } else {
+            anyhow::bail!(
+                "SQLCipher is not available in this SQLite build; refusing to run with an unencrypted Admin database"
+            );
+        }
+    } else {
+        tracing::info!(cipher_version = %cipher_version, "Admin database encryption enabled");
+    }
+
+    Ok(pool)
+}
 
 /// Initialize the Admin database schema (six tables only).
 ///
@@ -143,6 +190,41 @@ pub async fn init_database(pool: &Pool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    async fn memory_pool() -> Pool {
+        SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bounded_scope_accepts_admin_schema() {
+        let pool = memory_pool().await;
+        init_database(&pool).await.unwrap();
+        enforce_bounded_scope(&pool).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn bounded_scope_rejects_forbidden_message_column() {
+        let pool = memory_pool().await;
+        init_database(&pool).await.unwrap();
+        sqlx::query("ALTER TABLE wipe_pending ADD COLUMN message_id TEXT")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let error = enforce_bounded_scope(&pool).await.unwrap_err();
+        assert!(error.to_string().contains("BoundedScopeViolation"));
+        assert!(error.to_string().contains("message_id"));
+    }
+}
+
 /// Bounded-scope startup check.
 ///
 /// Fails fast if the Admin database contains any table with order/message/proof
@@ -161,10 +243,14 @@ pub async fn enforce_bounded_scope(pool: &Pool) -> Result<()> {
     .context("list tables")?;
 
     for (table_name,) in tables {
-        let cols: Vec<(String,)> = sqlx::query_as(&format!("PRAGMA table_info({})", table_name))
+        // `PRAGMA table_info` returns (cid, name, type, notnull, dflt_value, pk);
+        // decoding its first column as TEXT fails. Ask the table-valued form
+        // for just the column name.
+        let cols: Vec<(String,)> = sqlx::query_as("SELECT name FROM pragma_table_info(?)")
+            .bind(&table_name)
             .fetch_all(pool)
             .await
-            .with_context(|| format!("PRAGMA table_info({})", table_name))?;
+            .with_context(|| format!("read columns of {table_name}"))?;
 
         for (col_name,) in cols {
             let lower = col_name.to_lowercase();

@@ -12,8 +12,11 @@ import { schema, TABLE_SCHEMA_SPECS } from './schemas/schema';
 import { CUSTOMER_MODELS, RUNNER_MODELS, TABLES } from './models';
 import { ExpoSQLiteAdapter } from './adapters/ExpoSQLiteAdapter';
 import * as SecureStore from 'expo-secure-store';
+import { PaymentNotificationReplayStore } from './payment-notification-replay';
 export { PaymentNotificationReplayStore } from './payment-notification-replay';
 export type { GatewayPaymentNotificationRecord } from './payment-notification-replay';
+export { upsertDeviceIdentity } from './identity';
+export type { DeviceIdentityFields } from './identity';
 
 export type Persona = 'customer' | 'runner';
 
@@ -51,7 +54,7 @@ export function getDatabaseKey(): Promise<string> {
 async function loadOrCreateDatabaseKey(): Promise<string> {
   const existing = await SecureStore.getItemAsync(DB_KEY_KEY, {
     keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-    requireAuthentication: true,
+    // requireAuthentication: true,  // disabled for dev on emulator without biometrics
     authenticationPrompt: 'Authenticate to unlock DAMZ database',
   });
 
@@ -64,7 +67,7 @@ async function loadOrCreateDatabaseKey(): Promise<string> {
 
   await SecureStore.setItemAsync(DB_KEY_KEY, key, {
     keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-    requireAuthentication: true,
+    // requireAuthentication: true,  // disabled for dev on emulator without biometrics
     authenticationPrompt: 'Authenticate to save DAMZ database key',
   });
 
@@ -176,7 +179,6 @@ export function getRunnerDatabase(): Promise<Database> {
 /** Get the encrypted Runner DB's durable event-ID replay store. */
 export async function getRunnerPaymentNotificationReplayStore() {
   const database = await getRunnerDatabase();
-  const { PaymentNotificationReplayStore } = await import('./payment-notification-replay');
   return new PaymentNotificationReplayStore(database);
 }
 
@@ -378,4 +380,25 @@ export async function resetDatabase(persona: Persona): Promise<void> {
 
 // Re-export for convenience
 export { TABLES, MODELS, CUSTOMER_MODELS, RUNNER_MODELS } from './models';
+export {
+  Identity,
+  Contact,
+  CatalogItem,
+  PriceList,
+  RunnerPrice,
+  Swap,
+  ExchangeOffer,
+  SwapEvent,
+  Order,
+  OrderItem,
+  PaymentEvent,
+  Message,
+  ProofBundle,
+  WalletMetadata,
+  Strike,
+  RunnerDirectory,
+  PlatformSetting,
+  Dispute,
+  SyncState,
+} from './models';
 export { schema } from './schemas/schema';

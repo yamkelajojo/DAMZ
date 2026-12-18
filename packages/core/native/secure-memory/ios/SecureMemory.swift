@@ -202,7 +202,7 @@ class MoneroCryptoReal: MoneroCrypto {
     /// external Monero bridge package is called (ADR-0028).
     private weak var bridge: RCTBridge?
 
-    init(bridge: RCTBridge? = nil, nettype: String = "STAGENET") throws {
+    init(bridge: RCTBridge? = nil, nettype: String = "STAGENET") {
         self.nettype = nettype
         self.bridge = bridge
     }
@@ -258,79 +258,6 @@ class MoneroCryptoReal: MoneroCrypto {
     }
 }
 
-// MARK: - Monero Crypto Placeholder
-
-/// Non-functional test scaffolding: dummy data only; never the real secret path.
-/// All methods return fixed dummy values.
-class MoneroCryptoPlaceholder: MoneroCrypto {
-    
-    func generateWallet(language: String, nettype: String) throws -> (String, String, String, String, String, String) {
-        // Placeholder: Generate 25 random words from Monero wordlist
-        // Real implementation would use Monero's mnemonic generation
-        let words = (1...25).map { _ in "word" }
-        let mnemonic = words.joined(separator: " ")
-        let spendKeyHex = String(repeating: "0", count: 64)
-        let viewKeyHex = String(repeating: "0", count: 64)
-        let publicSpendKeyHex = String(repeating: "0", count: 64)
-        let publicViewKeyHex = String(repeating: "0", count: 64)
-        let address = "4" + String(repeating: "0", count: 94) // Mainnet address prefix
-        return (mnemonic, spendKeyHex, viewKeyHex, publicSpendKeyHex, publicViewKeyHex, address)
-    }
-    
-    func deriveKeysFromMnemonic(_ mnemonic: String, nettype: String) throws -> (String, String, String, String, String) {
-        // Placeholder: Derive keys from mnemonic
-        let spendKeyHex = String(repeating: "0", count: 64)
-        let viewKeyHex = String(repeating: "0", count: 64)
-        let publicSpendKeyHex = String(repeating: "0", count: 64)
-        let publicViewKeyHex = String(repeating: "0", count: 64)
-        let address = "4" + String(repeating: "0", count: 94)
-        return (spendKeyHex, viewKeyHex, publicSpendKeyHex, publicViewKeyHex, address)
-    }
-    
-    func createSubaddress(accountIndex: UInt32, label: String, spendKeyHex: String, viewKeyHex: String) throws -> (String, UInt32) {
-        let address = "8" + String(repeating: "0", count: 94) // Subaddress prefix
-        return (address, accountIndex)
-    }
-    
-    func createTransaction(
-        destinationAddress: String,
-        amountPiconero: String,
-        priority: UInt8,
-        unlockTime: UInt64,
-        spendKeyHex: String,
-        viewKeyHex: String,
-        publicSpendKeyHex: String,
-        publicViewKeyHex: String,
-        restoreHeight: UInt64,
-        nettype: String
-    ) throws -> (String, String, String) {
-        return ("tx_hex_placeholder", "txid_placeholder", "fee_placeholder")
-    }
-    
-    func estimateFee(amountPiconero: String, priority: UInt8, nettype: String) throws -> String {
-        return "1000000000" // Placeholder fee in piconero
-    }
-    
-    func decodeAddress(_ address: String, nettype: String) throws -> (Bool, Bool, String) {
-        let isValid = address.count == 95 && (address.hasPrefix("4") || address.hasPrefix("8"))
-        let isSubaddress = address.hasPrefix("8")
-        return (isValid, isSubaddress, nettype)
-    }
-    
-    func getPrimaryAddress(spendKeyHex: String, viewKeyHex: String, nettype: String) throws -> String {
-        return "4" + String(repeating: "0", count: 94)
-    }
-    
-    func syncWithGateway(
-        gatewayOnion: String,
-        viewKeyHex: String,
-        lastSyncHeight: UInt64,
-        nettype: String
-    ) throws -> (UInt64, [[String: Any]]) {
-        return (lastSyncHeight + 100, [])
-    }
-}
-
 // MARK: - SecureMemory Module
 
 @objc(SecureMemory)
@@ -350,15 +277,10 @@ class SecureMemory: RCTEventEmitter {
     // MARK: - Initialization
     
     override init() {
-        // Initialize real Monero crypto implementation
-        // Falls back to placeholder if the Monero C++ library is not available
-        do {
-            self.crypto = try MoneroCryptoReal(bridge: nil, nettype: "STAGENET")
-        } catch {
-            // If the Monero library isn't linked yet, use placeholder
-            // This allows the app to compile before full integration
-            self.crypto = MoneroCryptoPlaceholder()
-        }
+        // The only implementation is the typed not-linked seam: it throws
+        // `moneroLibraryNotLinked` for every operation rather than producing
+        // dummy keys. There is deliberately no placeholder fallback.
+        self.crypto = MoneroCryptoReal(bridge: nil, nettype: "STAGENET")
         super.init()
     }
     
@@ -424,6 +346,17 @@ class SecureMemory: RCTEventEmitter {
         }
     }
     
+    /// Like `keychainGet`, but treats an absent item as `nil` instead of an
+    /// error. `generateWallet` used to reject on a fresh install because the
+    /// wallet-exists marker had never been written.
+    private func keychainGetIfPresent(key: KeychainKey) throws -> Data? {
+        do {
+            return try keychainGet(key: key)
+        } catch SecureMemoryError.keychainError(let status) where status == errSecItemNotFound {
+            return nil
+        }
+    }
+
     private func keychainGet(key: KeychainKey) throws -> Data {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -462,8 +395,8 @@ class SecureMemory: RCTEventEmitter {
                 let prompt = config["biometricPrompt"] as? String ?? "Authenticate to create wallet"
                 try await authenticateUser(prompt: prompt)
                 
-                // 2. Check if wallet already exists
-                if try keychainGet(key: .walletExists).count > 0 {
+                // 2. Check if wallet already exists (absent marker is not an error)
+                if try keychainGetIfPresent(key: .walletExists) != nil {
                     throw SecureMemoryError.walletAlreadyExists
                 }
                 
@@ -820,6 +753,20 @@ class SecureMemory: RCTEventEmitter {
         }
     }
     
+    // MARK: - Managed app-data wipe
+
+    /// ADR-0029 scopes remote app-data wipe to verified managed Android
+    /// installations. iOS is excluded, so this fails closed instead of
+    /// pretending to erase anything.
+    @objc(wipeAppData:resolver:rejecter:)
+    func wipeAppData(config: NSDictionary, resolver: @escaping RCTPromiseResolveBlock, rejecter: @escaping RCTPromiseRejectBlock) {
+        rejecter(
+            "WIPE_UNSUPPORTED",
+            "Managed app-data wipe is only implemented for Android installations (ADR-0029).",
+            nil
+        )
+    }
+
     // MARK: - View Key (PIN-derived HKDF)
     
     @objc(getPrivateViewKey:resolver:rejecter:)
@@ -955,28 +902,15 @@ class SecureMemory: RCTEventEmitter {
     }
     
     private func deriveViewKeyHKDF(pin: String, salt: Data) throws -> Data {
-        let pinData = pin.data(using: .utf8)!
-        
-        var derivedKey = Data(count: 32)
-        let status = derivedKey.withUnsafeMutableBytes { derivedBytes in
-            pinData.withUnsafeBytes { pinBytes in
-                salt.withUnsafeBytes { saltBytes in
-                    CCHkdf(
-                        CCHkdfAlgorithm(kCCHkdfAlgorithmSHA256),
-                        pinBytes.baseAddress, pinData.count,
-                        saltBytes.baseAddress, salt.count,
-                        nil, 0,
-                        derivedBytes.baseAddress, 32
-                    )
-                }
-            }
-        }
-        
-        guard status == kCCSuccess else {
+        guard let pinData = pin.data(using: .utf8), !pinData.isEmpty else {
             throw SecureMemoryError.viewKeyDerivationFailed
         }
-        
-        return derivedKey
+        return hkdfSha256(
+            inputKeyMaterial: pinData,
+            salt: salt,
+            info: Data("DAMZ View Key Derivation".utf8),
+            outputLength: 32
+        )
     }
     
     private func createOpaqueHandle(for viewKey: Data) -> Int {
@@ -1019,19 +953,61 @@ extension Data {
     }
 }
 
-// MARK: - CommonCrypto HKDF
+// MARK: - HKDF-SHA256 (CommonCrypto HMAC)
 
-func CCHkdf(
-    algorithm: CCHkdfAlgorithm,
-    salt: UnsafeRawPointer?,
-    saltLen: Int,
-    info: UnsafeRawPointer?,
-    infoLen: Int,
-    key: UnsafeRawPointer?,
-    keyLen: Int,
-    out: UnsafeMutableRawPointer,
-    outLen: Int
-) -> CCCryptorStatus {
-    // HKDF implementation using CommonCrypto
-    return kCCSuccess
+/// RFC 5869 HKDF with SHA-256. The previous `CCHkdf` was a stub that returned
+/// `kCCSuccess` without writing to `out`, so the "derived view key" was a
+/// 32-byte all-zero buffer.
+func hkdfSha256(
+    inputKeyMaterial: Data,
+    salt: Data,
+    info: Data,
+    outputLength: Int
+) -> Data {
+    let digestLength = Int(CC_SHA256_DIGEST_LENGTH)
+
+    // Extract: PRK = HMAC-SHA256(salt, IKM)
+    var pseudoRandomKey = Data(count: digestLength)
+    inputKeyMaterial.withUnsafeBytes { ikmBytes in
+        salt.withUnsafeBytes { saltBytes in
+            pseudoRandomKey.withUnsafeMutableBytes { prkBytes in
+                CCHmac(
+                    CCHmacAlgorithm(kCCHmacAlgSHA256),
+                    saltBytes.baseAddress, salt.count,
+                    ikmBytes.baseAddress, inputKeyMaterial.count,
+                    prkBytes.baseAddress
+                )
+            }
+        }
+    }
+
+    // Expand: T(n) = HMAC(PRK, T(n-1) || info || n)
+    var output = Data()
+    var block = Data()
+    var counter: UInt8 = 1
+    while output.count < outputLength {
+        var input = Data()
+        input.append(block)
+        input.append(info)
+        input.append(counter)
+
+        var nextBlock = Data(count: digestLength)
+        input.withUnsafeBytes { inputBytes in
+            pseudoRandomKey.withUnsafeBytes { prkBytes in
+                nextBlock.withUnsafeMutableBytes { blockBytes in
+                    CCHmac(
+                        CCHmacAlgorithm(kCCHmacAlgSHA256),
+                        prkBytes.baseAddress, pseudoRandomKey.count,
+                        inputBytes.baseAddress, input.count,
+                        blockBytes.baseAddress
+                    )
+                }
+            }
+        }
+        block = nextBlock
+        output.append(nextBlock)
+        counter &+= 1
+    }
+
+    return output.prefix(outputLength)
 }

@@ -28,7 +28,7 @@ describe('PaymentNotificationReplayStore', () => {
   });
 
   it('persists an event once in the encrypted Runner payment-event table', async () => {
-    const rows: Array<Record<string, unknown>> = [];
+    const rows: Record<string, unknown>[] = [];
     const collection = {
       query: jest.fn(() => ({ fetch: jest.fn(async () => rows) })),
       create: jest.fn(async (createRecord: (row: Record<string, unknown>) => void) => {

@@ -16,6 +16,7 @@
   "dependencies": {
     "@damz/core": "*",
     "@damz/db": "*",
+    "@nozbe/watermelondb": "^0.27.0",
     "@damz/types": "*",
     "@damz/ui": "*",
     "expo": "~57.0.0",

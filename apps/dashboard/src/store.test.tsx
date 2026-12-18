@@ -20,7 +20,7 @@ const localStorageMock = (() => {
 
 Object.defineProperty(window, 'localStorage', { value: localStorageMock })
 
-import { useStore } from './store'
+import { useStore, type WipeCommand } from './store'
 
 // Store tests — TDD: these define expected state behavior before implementation
 describe('useStore', () => {
@@ -82,7 +82,7 @@ describe('useStore', () => {
   })
 
   it('stores wipe commands', () => {
-    const commands = [
+    const commands: WipeCommand[] = [
       { id: 'w1', targetDid: 'did:key:z6Mk2', targetApp: 'customer', reason: 'device_lost', nonce: 'n1', issuedAt: Date.now(), expiresAt: Date.now() + 86400, status: 'pending' },
     ]
     act(() => {

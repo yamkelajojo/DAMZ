@@ -4,7 +4,8 @@
   "private": true,
   "workspaces": [
     "apps/*",
-    "packages/*"
+    "packages/*",
+    "packages/core/native/*"
   ],
   "scripts": {
     "dev:customer": "bun --filter=@damz/customer run start",

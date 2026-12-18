@@ -1,18 +1,21 @@
-import * as FileSystem from 'expo-file-system/legacy';
-import * as SecureStore from 'expo-secure-store';
 import { AppState } from 'react-native';
 import {
   DIDManager,
+  recipientHashFromOnionAddress,
   receiveNextPaymentNotification,
   RelayClient,
   TorManager,
   type DIDKeyPair,
   type PaymentConfirmedNotification,
 } from '@damz/core';
-import { getRunnerPaymentNotificationReplayStore } from '@damz/db';
+import {
+  getRunnerDatabase,
+  getRunnerPaymentNotificationReplayStore,
+  upsertDeviceIdentity,
+} from '@damz/db';
+import { ensureRunnerTorStarted } from './tor';
+import { loadRunnerIdentity } from './identity';
 
-const RUNNER_IDENTITY_KEY = 'damz.runner.payment.identity.v1';
-const TOR_DATA_DIRECTORY = 'damz-tor';
 const POLL_INTERVAL_MS = 15_000;
 const RETRY_INTERVAL_MS = 30_000;
 
@@ -151,33 +154,42 @@ export function startPaymentNotificationInbox(
     connectRequested = false;
     handlers.onStateChange({ status: 'starting' });
     try {
+      if (__DEV__) console.log('[DAMZ] Starting inbox connect', { relayUrl, gatewayDid, runnerIdentity: null });
       const relayClient = new RelayClient(relayUrl, tor);
+      if (__DEV__) console.log('[DAMZ] RelayClient created', { relayUrl, tor: TorManager.getInstance().isTorRunning() });
       await DIDManager.getInstance().resolveDID(gatewayDid);
-      const identity = await loadOrCreateRunnerIdentity();
+      if (__DEV__) console.log('[DAMZ] DID resolved:', gatewayDid);
+      const identity = await loadRunnerIdentity();
+      if (__DEV__) console.log('[DAMZ] Runner DID:', identity.did);
+      if (__DEV__) console.log('[DAMZ] Runner identity loaded');
       const openedReplayStore = await getRunnerPaymentNotificationReplayStore();
+      if (__DEV__) console.log('[DAMZ] ReplayStore opened');
       const latestNotification = await openedReplayStore.getLatest();
       if (latestNotification) handlers.onNotification(latestNotification);
-
       if (disposed) return;
       if (AppState.currentState !== 'active') return;
 
-      const directoryUri = FileSystem.documentDirectory;
-      if (!directoryUri) throw new Error('Runner document directory is unavailable.');
-      const torDirectoryUri = `${directoryUri}${TOR_DATA_DIRECTORY}`;
-      const torDirectoryInfo = await FileSystem.getInfoAsync(torDirectoryUri);
-      if (!torDirectoryInfo.exists) {
-        await FileSystem.makeDirectoryAsync(torDirectoryUri, { intermediates: true });
-      }
-      const dataDir = fileUriToNativePath(torDirectoryUri);
-      const { onionAddress } = await tor.start({ dataDir, socksPort: 9050 });
+      // The Runner layout owns Tor's process-wide lifecycle; this only waits
+      // for the shared start promise.
+      const { onionAddress } = await ensureRunnerTorStarted();
+      if (__DEV__) console.log('[DAMZ] Tor started, onionAddress:', onionAddress);
       if (!onionAddress) throw new Error('Tor did not return a Runner onion address.');
       const onionHash = await recipientHashFromOnionAddress(onionAddress);
+      if (__DEV__) console.log('[DAMZ] Onion hash:', onionHash);
 
       if (disposed) {
-        await tor.stop();
         return;
       }
       if (AppState.currentState !== 'active') return;
+      // Persist the non-secret identity metadata the rest of the app reads.
+      // The private key stays in secure storage.
+      await upsertDeviceIdentity(await getRunnerDatabase(), {
+        did: identity.did,
+        publicKey: identity.publicKeyMultibase,
+        onionAddress,
+      });
+      if (__DEV__) console.log('[DAMZ] Device identity persisted');
+
       runnerIdentity = identity;
       recipientOnionHash = onionHash;
       replayStore = openedReplayStore;
@@ -187,10 +199,12 @@ export function startPaymentNotificationInbox(
         runnerDid: identity.did,
         runnerOnionHash: onionHash,
       });
+      if (__DEV__) console.log('[DAMZ] Inbox ready', { runnerDid: identity.did, runnerOnionHash: onionHash });
       void pollOnce();
-    } catch {
+    } catch (e) {
       if (!disposed) {
         handlers.onStateChange({ status: 'error' });
+        if (__DEV__) console.error('[DAMZ] Inbox connect failed', e);
       }
     } finally {
       connecting = false;
@@ -200,7 +214,6 @@ export function startPaymentNotificationInbox(
       }
     }
   };
-
   if (!relayUrl || !gatewayDid) {
     handlers.onStateChange({ status: 'not-configured' });
     return { retry: () => undefined, stop: () => undefined };
@@ -240,79 +253,7 @@ export function startPaymentNotificationInbox(
       relay = null;
       recipientOnionHash = null;
       replayStore = null;
-      void tor.stop();
+      // Tor stays up: other screens and the app-level owner still use it.
     },
   };
-}
-
-async function loadOrCreateRunnerIdentity(): Promise<DIDKeyPair> {
-  const stored = await SecureStore.getItemAsync(RUNNER_IDENTITY_KEY, {
-    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-  });
-  if (stored) {
-    let identity: Partial<DIDKeyPair>;
-    try {
-      identity = JSON.parse(stored) as Partial<DIDKeyPair>;
-    } catch {
-      throw new Error('Stored Runner identity is malformed.');
-    }
-    if (
-      typeof identity.did !== 'string' ||
-      !identity.did.startsWith('did:key:z') ||
-      typeof identity.publicKeyMultibase !== 'string' ||
-      typeof identity.privateKeyMultibase !== 'string' ||
-      !identity.privateKeyMultibase.startsWith('z')
-    ) {
-      throw new Error('Stored Runner identity is incomplete.');
-    }
-    return identity as DIDKeyPair;
-  }
-
-  const identity = await DIDManager.getInstance().generateDID();
-  await SecureStore.setItemAsync(RUNNER_IDENTITY_KEY, JSON.stringify(identity), {
-    keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
-  });
-  return identity;
-}
-
-function fileUriToNativePath(uri: string): string {
-  if (!uri.startsWith('file://')) throw new Error('Tor data directory is not a file URI.');
-  return decodeURIComponent(new URL(uri).pathname);
-}
-
-async function recipientHashFromOnionAddress(onionAddress: string): Promise<string> {
-  const host = onionAddress.toLowerCase().replace(/\.onion$/, '');
-  const encoded = decodeBase32(host);
-  if (encoded.length !== 35 || encoded[34] !== 3) {
-    throw new Error('Tor returned an invalid v3 onion address.');
-  }
-
-  // The relay addresses inboxes by SHA-256 of the Tor v3 public key bytes.
-  const publicKey = encoded.subarray(0, 32);
-  const publicKeyBuffer = new ArrayBuffer(publicKey.byteLength);
-  new Uint8Array(publicKeyBuffer).set(publicKey);
-  const digest = new Uint8Array(
-    await globalThis.crypto.subtle.digest('SHA-256', publicKeyBuffer),
-  );
-  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-function decodeBase32(value: string): Uint8Array {
-  const alphabet = 'abcdefghijklmnopqrstuvwxyz234567';
-  const output: number[] = [];
-  let accumulator = 0;
-  let bits = 0;
-  for (const character of value) {
-    const digit = alphabet.indexOf(character);
-    if (digit < 0) throw new Error('Tor returned an invalid onion hostname.');
-    accumulator = (accumulator << 5) | digit;
-    bits += 5;
-    if (bits >= 8) {
-      bits -= 8;
-      output.push((accumulator >> bits) & 0xff);
-      accumulator &= (1 << bits) - 1;
-    }
-  }
-  if (bits !== 0) throw new Error('Tor returned an invalid onion hostname.');
-  return Uint8Array.from(output);
 }

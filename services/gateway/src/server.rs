@@ -35,6 +35,9 @@ const MAX_PAYMENT_LIFETIME_SECONDS: u64 = 24 * 60 * 60;
 const MIN_PAYMENT_LIFETIME_SECONDS: u64 = 60;
 const MONITOR_TIMESTAMP_WINDOW_SECONDS: i64 = 300;
 const NONCE_RETENTION_SECONDS: i64 = 600;
+/// Hard bound on in-memory payment records. Records are mock-mode and lost on
+/// restart; the cap keeps an unauthenticated caller from exhausting memory.
+const MAX_PAYMENT_RECORDS: usize = 10_000;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -252,7 +255,16 @@ async fn create_payment(
         created_at: now,
     };
 
-    state.payments.write().insert(payment_id.clone(), record);
+    {
+        let mut payments = state.payments.write();
+        // Expired, never-confirmed requests are no longer useful for status
+        // lookups; dropping them keeps the map bounded.
+        prune_payments(&mut payments, now);
+        if payments.len() >= MAX_PAYMENT_RECORDS {
+            return ApiError::unavailable("payment store is full").into_response();
+        }
+        payments.insert(payment_id.clone(), record);
+    }
     info!("payment request created");
 
     Json(CreatePaymentResponse {
@@ -454,6 +466,13 @@ fn callback_auth_headers(headers: &HeaderMap) -> Option<MonitorRequestAuth<'_>> 
     let timestamp = headers.get("X-DAMZ-Timestamp")?.to_str().ok()?.parse().ok()?;
     let nonce = headers.get("X-DAMZ-Nonce")?.to_str().ok()?;
     Some(MonitorRequestAuth { did, signature_base64, timestamp, nonce })
+}
+
+/// Drop expired payments that never reached `confirmed`.
+fn prune_payments(payments: &mut HashMap<String, PaymentRecord>, now: i64) {
+    payments.retain(|_, record| {
+        record.status == PaymentStatus::Confirmed || record.expires_at > now
+    });
 }
 
 fn record_nonce(cache: &Mutex<HashMap<String, i64>>, nonce: &str, now: i64) -> bool {

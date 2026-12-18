@@ -255,7 +255,7 @@
 **Dependencies**: Phases 2–3 (Customer/Runner native wipe handlers), Phase 4 (relay for dispute notifications), and Phase 5 (Signal for proof key share)
 
 **Test Gate**:
-- [ ] Admin CLI: add runner → runner claims → appears in directory
+- [x] Admin CLI: add runner → runner claims → appears in directory
 - [ ] Admin issues strike → Customer mirror syncs within 30s
 - [ ] Customer submits dispute → Admin sees in CLI
 - [ ] Admin requests proof key → Customer shares → Admin decrypts proof
@@ -264,7 +264,7 @@
 - [ ] Managed Android wipe command is Admin-signed, target-DID/app-bound, single-use, expires within 72 hours, and only a verified enrolled device can fetch/ack it
 - [ ] Customer and Runner managed-Android app-data wipe completes natively; iOS/unmanaged Android are excluded, and no factory reset occurs
 - [ ] `accepted` is not reported as completion; `completed` is stored only after a successful native-handler receipt
-- [ ] Bounded-scope check permits only the defined `wipe_pending` control fields while still rejecting all order/message/proof content
+- [x] Bounded-scope check permits only the defined `wipe_pending` control fields while still rejecting all order/message/proof content
 - [ ] Contract tests: OpenAPI spec, sync cursors, wipe command/ack
 
 **Risks**:

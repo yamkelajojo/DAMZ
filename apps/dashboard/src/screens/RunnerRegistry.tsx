@@ -1,83 +1,89 @@
-import { useStore } from '../store'
-import { useEffect } from 'react'
+import { useCallback, useEffect } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { useStore, type Runner } from '../store'
+import { adminRequest } from '../api'
+
+/** The Admin API returns the `runner_registry` row shape (snake_case). */
+type RunnerRow = {
+  id: string
+  runner_did: string
+  display_name: string | null
+  onion_address: string
+  approved_at: number | null
+  banned_at: number | null
+  ban_reason: string | null
+  last_active_at: number | null
+}
+
+function toRunner(row: RunnerRow): Runner {
+  return {
+    id: row.id,
+    did: row.runner_did,
+    onionAddress: row.onion_address,
+    displayName: row.display_name,
+    status: row.banned_at ? 'banned' : row.approved_at ? 'approved' : 'pending',
+    lastActiveAt: row.last_active_at,
+  }
+}
 
 export function RunnerRegistry() {
+  const navigate = useNavigate()
   const {
     runners,
     setRunners,
     loadingRunners,
     setLoadingRunners,
-    currentScreen,
-    setCurrentScreen,
     error,
     setError,
-    clearError,
   } = useStore()
 
-  // Fetch runners from admin service .onion
-  useEffect(() => {
-    async function fetchRunners() {
-      setError(null)
-      setLoadingRunners(true)
-      try {
-        const response = await fetch('http://admin.onion:3002/sync/directory', {
-          method: 'GET',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-        })
-
-        if (!response.ok) {
-          throw new Error(`HTTP ${response.status}: ${response.statusText}`)
-        }
-
-        const data = await response.json()
-        setRunners(data.data || [])
-        setLoadingRunners(false)
-      } catch (err: any) {
-        console.error('Failed to fetch runners:', err)
-        setError(err.message || 'Failed to load runners')
-        setLoadingRunners(false)
-      }
+  const fetchRunners = useCallback(async () => {
+    setError(null)
+    setLoadingRunners(true)
+    try {
+      const response = await adminRequest<{ data: RunnerRow[] }>('/sync/directory')
+      setRunners((response.data ?? []).map(toRunner))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load runners')
+    } finally {
+      setLoadingRunners(false)
     }
+  }, [setRunners, setLoadingRunners, setError])
 
-    fetchRunners()
-  }, [setRunners, setLoadingRunners, setError, clearError])
-
-  const refresh = () => {
-    fetchRunners()
-  }
+  useEffect(() => {
+    void fetchRunners()
+  }, [fetchRunners])
 
   return (
-    <div className="space-y-6">
-      <header className="border-b border-gray-200 pb-6">
-        <h1 className="text-3xl font-bold text-gray-900">Registered Runners</h1>
-        <p className="text-gray-600 mt-1">View and manage runners registered with the DAMZ Admin service</p>
+    <div className="dashboard-page">
+      <header className="page-header">
+        <h1 className="page-title">Registered Runners</h1>
+        <p className="page-description">View and manage runners registered with the DAMZ Admin service</p>
       </header>
 
-      <div className="flex flex-col sm:flex-row gap-4 mb-6">
+      <div className="page-actions">
         <button
-          onClick={refresh}
-          className="motion-press motion-color inline-flex items-center gap-2 rounded-md border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+          onClick={() => void fetchRunners()}
+          disabled={loadingRunners}
+          className="action-button action-secondary motion-press motion-color"
         >
-          <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+          <svg className="action-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
             <rect x="2" y="6" width="20" height="12" rx="2" ry="2" />
             <polygon points="22 6 12 18 2 6" />
           </svg>
-          Refresh
+          {loadingRunners ? 'Refreshing…' : 'Refresh'}
         </button>
 
         <button
-          onClick={() => setCurrentScreen('wipe-commands')}
-          className="motion-press motion-color inline-flex items-center gap-2 rounded-md bg-gray-900 px-4 py-2 text-sm font-medium text-white hover:bg-gray-800"
+          onClick={() => navigate('/wipe-commands')}
+          className="action-button action-primary motion-press motion-color"
         >
           Issue Wipe Command
         </button>
       </div>
 
-      {/* Runners table */}
-      <div className="overflow-x-auto">
-        <table className="min-w-full">
+      <div className="table-scroll">
+        <table className="data-table">
           <thead>
             <tr className="border-b border-gray-200">
               <th className="text-left text-gray-500 text-xs font-medium px-4 py-3">DID</th>
@@ -100,42 +106,30 @@ export function RunnerRegistry() {
                 <td className="px-4 py-3 whitespace-nowrap">
                   <span className="inline-flex items-center gap-2 text-xs">
                     {runner.status === 'approved' && (
-                      <span className="motion-badge-in bg-gray-100 text-gray-600 px-2 py-1 rounded">approved</span>
+                      <span className="status-chip is-approved motion-badge-in">approved</span>
                     )}
                     {runner.status === 'pending' && (
-                      <span className="motion-badge-in bg-gray-100 text-gray-500 px-2 py-1 rounded">pending</span>
+                      <span className="status-chip is-pending motion-badge-in">pending</span>
                     )}
                     {runner.status === 'banned' && (
-                      <span className="motion-badge-in bg-gray-100 text-gray-800 px-2 py-1 rounded">banned</span>
+                      <span className="status-chip is-banned motion-badge-in">banned</span>
                     )}
                   </span></td>
                 <td className="px-4 py-3 whitespace-nowrap">
                   <div className="text-sm text-gray-500">
-                    {runner.lastActiveAt ? new Date(runner.lastActiveAt).toLocaleDateString() : 'never'}</div></td>
+                    {runner.lastActiveAt ? new Date(runner.lastActiveAt * 1000).toLocaleDateString() : 'never'}</div></td>
                 <td className="px-4 py-3 whitespace-nowrap">
                   <div className="flex gap-2">
-                    {runner.status === 'approved' && (
-                      <button
-                        className="motion-press motion-color inline-flex items-center gap-1 rounded-md border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50"
-                        onClick={() => {
-                          if (window.confirm(`Ban runner ${runner.did}? This will prevent them from claiming orders.`)) {
-                            setError(`Ban runner ${runner.did} — CLI preferred for security`)
-                          }
-                        }}
-                      >
-                        Ban
-                      </button>
-                    )}
-                    {runner.status === 'banned' && (
-                      <button
-                        className="motion-press motion-color inline-flex items-center gap-1 rounded-md border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50"
-                        onClick={() => {
-                          setError(`Unban runner ${runner.did} — CLI preferred for security`)
-                        }}
-                      >
-                        Unban
-                      </button>
-                    )}
+                    <button
+                      className="action-button action-secondary action-compact motion-press motion-color"
+                      onClick={() =>
+                        setError(
+                          'Runner approval, bans and unbans are performed with the admin CLI against the Admin database.',
+                        )
+                      }
+                    >
+                      {runner.status === 'banned' ? 'Unban' : 'Ban'}
+                    </button>
                   </div></td>
               </tr>
             ))}
@@ -143,8 +137,7 @@ export function RunnerRegistry() {
         </table>
       </div>
 
-      {/* Empty state */}
-      {runners.length === 0 && (
+      {runners.length === 0 && !loadingRunners && (
         <div className="empty-state">
           <svg
             className="mx-auto mb-4 h-12 w-12 text-gray-400"
@@ -158,15 +151,14 @@ export function RunnerRegistry() {
             <line x1="10" y1="11" x2="10" y2="17" />
             <line x1="14" y1="11" x2="14" y2="17" />
           </svg>
-          <p className="text-gray-500 text-sm">No runners registered yet.</p>
-          <p className="text-gray-500 text-xs mt-1">Use the admin CLI or add runners via the registry API.</p>
+          <p>No runners registered yet.</p>
+          <p>Use the admin CLI or add runners via the registry API.</p>
         </div>
       )}
 
-      {/* Error handling */}
       {error && (
-        <div className="mt-4 p-4 rounded-md bg-gray-50 border border-red-200">
-          <p className="text-sm text-red-600">{error}</p>
+        <div className="inline-alert inline-alert-error">
+          <p className="inline-alert-copy">{error}</p>
         </div>
       )}
     </div>

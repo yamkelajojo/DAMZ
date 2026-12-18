@@ -1,0 +1,21 @@
+[package]
+name = "monero-native"
+version = "0.1.0"
+edition = "2021"
+description = "ADR-0028 native-only C ABI over monero-rs key primitives. No secret crosses to JavaScript."
+license = "AGPL-3.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Real Monero primitives from crates.io. No mnemonic/wordlist; key primitives
+# only. This previously used an absolute Windows path into one developer's
+# checkout, so it could not build anywhere else.
+monero = { package = "monero", version = "0.22", default-features = true }
+
+[profile.release]
+lto = true
+
+# Standalone native artifact; not part of the repo root Cargo workspace.
+[workspace]

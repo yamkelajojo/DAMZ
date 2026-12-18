@@ -9,10 +9,11 @@ vi.mock('../store', () => ({
 import { useStore } from '../store'
 
 const mockStore = {
-  events: [],
+  events: [] as { id: string; type: string; timestamp: number; message: string }[],
   loadingEvents: false,
   error: null,
   setEvents: vi.fn(),
+  addEvent: vi.fn(),
   setLoadingEvents: vi.fn(),
   setError: vi.fn(),
   clearError: vi.fn(),

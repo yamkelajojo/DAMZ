@@ -323,84 +323,15 @@ export const TABLES = {
 
 export type TableName = typeof TABLES[keyof typeof TABLES];
 
-// Column names for each table (for query building)
-export const COLUMNS = {
-  [TABLES.IDENTITY]: [
-    'id', 'did', 'display_name', 'public_key', 'default_radius_km',
-    'is_available', 'onion_address', 'created_at', 'updated_at'
-  ],
-  [TABLES.CONTACTS]: [
-    'id', 'did', 'display_name', 'onion_address', 'signal_address',
-    'signal_identity_key', 'last_seen_at', 'blocked', 'created_at'
-  ],
-  [TABLES.CATALOG_ITEMS]: [
-    'id', 'display_name', 'sort_order'
-  ],
-  [TABLES.PRICE_LISTS]: [
-    'id', 'runner_did', 'published_at', 'delivery_fee_zar',
-    'signature', 'fetched_at', 'is_current'
-  ],
-  [TABLES.RUNNER_PRICES]: [
-    'id', 'price_list_id', 'item_id', 'price_zar', 'available'
-  ],
-  [TABLES.SWAPS]: [
-    'id', 'persona', 'direction', 'status', 'btc_amount_sat', 'btc_address',
-    'btc_txid', 'btc_refund_txid', 'xmr_amount_pico', 'xmr_subaddress',
-    'xmr_txid', 'zar_amount_cents', 'zar_reference', 'created_at',
-    'expires_at', 'completed_at', 'network_fee_btc', 'network_fee_xmr', 'service_fee_zar'
-  ],
-  [TABLES.EXCHANGE_OFFERS]: [
-    'id', 'source', 'direction', 'price_zar_per_xmr', 'min_amount', 'max_amount',
-    'payment_method', 'trader_rating', 'fetched_at', 'expires_at'
-  ],
-  [TABLES.SWAP_EVENTS]: [
-    'id', 'swap_id', 'kind', 'observed_at', 'detail'
-  ],
-  [TABLES.ORDERS]: [
-    'id', 'customer_did', 'runner_did', 'status', 'dispute_state',
-    'total_zar', 'delivery_fee_zar', 'monero_subaddress', 'payment_txid',
-    'paid_at', 'expires_at', 'cancelled_by', 'cancel_reason',
-    'delivery_geohash', 'proof_cid', 'proof_key',
-    'delivered_at', 'confirmed_at', 'created_at', 'updated_at', 'purge_after'
-  ],
-  [TABLES.ORDER_ITEMS]: [
-    'id', 'order_id', 'item_id', 'display_name', 'quantity',
-    'unit_price_zar', 'line_total_zar'
-  ],
-  [TABLES.PAYMENT_EVENTS]: [
-    'id', 'order_id', 'provider', 'kind', 'observed_at', 'detail'
-  ],
-  [TABLES.MESSAGES]: [
-    'id', 'order_id', 'direction', 'sender_did', 'recipient_did',
-    'body', 'envelope', 'delivery_state', 'attempts',
-    'sent_at', 'received_at', 'read_at', 'purge_after'
-  ],
-  [TABLES.PROOF_BUNDLES]: [
-    'id', 'order_id', 'cid', 'captured_at', 'capture_geohash',
-    'signature_valid', 'uploaded_at', 'verified_at',
-    'verification_result', 'verification_note', 'purge_after'
-  ],
-  [TABLES.WALLET_METADATA]: [
-    'id', 'primary_address', 'account_index', 'restore_height',
-    'last_sync_height', 'last_sync_at'
-  ],
-  [TABLES.STRIKES]: [
-    'id', 'subject_did', 'reason', 'issued_at', 'acknowledged_at'
-  ],
-  [TABLES.RUNNER_DIRECTORY]: [
-    'id', 'runner_did', 'display_name', 'onion_address',
-    'approved_at', 'banned_at', 'ban_reason',
-    'current_price_list_id', 'last_active_at'
-  ],
-  [TABLES.PLATFORM_SETTINGS]: [
-    'id', 'key', 'value', 'updated_at'
-  ],
-  [TABLES.DISPUTES]: [
-    'id', 'order_id', 'customer_did', 'runner_did', 'reason',
-    'proof_cid', 'proof_key_shared', 'status',
-    'created_at', 'resolved_at', 'admin_response'
-  ],
-  [TABLES.SYNC_STATE]: [
-    'id', 'source', 'last_success_at', 'cursor', 'last_error'
-  ],
-} as const;
+/**
+ * Column names for each table, derived from TABLE_SCHEMA_SPECS rather than
+ * hand-copied. The previous literal map had already drifted (it lacked
+ * `swaps.purge_after`), and a stale column list silently breaks query building.
+ * `id` is WatermelonDB's implicit primary key.
+ */
+export const COLUMNS: Record<string, readonly string[]> = Object.fromEntries(
+  TABLE_SCHEMA_SPECS.map((table) => [
+    table.name,
+    ['id', ...table.columns.map((column) => column.name)],
+  ]),
+);

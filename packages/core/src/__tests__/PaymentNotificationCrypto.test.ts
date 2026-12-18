@@ -147,7 +147,7 @@ describe('payment notification HPKE envelope', () => {
     expect(relay.acknowledge).toHaveBeenCalledTimes(2);
   });
 
-  it('does not acknowledge an envelope that fails Gateway authentication', async () => {
+  it('quarantines an envelope that fails Gateway authentication instead of wedging the inbox', async () => {
     const relay = {
       receiveNext: jest.fn().mockResolvedValue({
         blobId: 'ce9dcece-61de-4a94-95f2-b7c48d8dd2dc',
@@ -156,6 +156,7 @@ describe('payment notification HPKE envelope', () => {
       acknowledge: jest.fn().mockResolvedValue(undefined),
     };
     const replayStore = { recordIfNew: jest.fn().mockResolvedValue(true) };
+    const onInvalidEnvelope = jest.fn();
 
     await expect(
       receiveNextPaymentNotification({
@@ -165,9 +166,18 @@ describe('payment notification HPKE envelope', () => {
         runnerDid: 'did:key:runner',
         runnerEd25519PrivateKeyMultibase: 'zprivate-key',
         replayStore,
+        onInvalidEnvelope,
       }),
-    ).rejects.toThrow(/not valid JSON/);
+    ).resolves.toBeNull();
     expect(replayStore.recordIfNew).not.toHaveBeenCalled();
-    expect(relay.acknowledge).not.toHaveBeenCalled();
+    expect(onInvalidEnvelope).toHaveBeenCalledWith(
+      expect.objectContaining({ blobId: 'ce9dcece-61de-4a94-95f2-b7c48d8dd2dc' }),
+    );
+    // The relay repeats the oldest item until acknowledged; dropping the
+    // invalid one is what lets later payments through.
+    expect(relay.acknowledge).toHaveBeenCalledWith(
+      'a'.repeat(64),
+      'ce9dcece-61de-4a94-95f2-b7c48d8dd2dc',
+    );
   });
 });

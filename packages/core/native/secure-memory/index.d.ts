@@ -71,6 +71,13 @@ declare module 'react-native' {
         viewKeyHandle: number;
         lastSyncHeight: number;
       }): Promise<{ newHeight: number; transactions: any[] }>;
+
+      /**
+       * Erase DAMZ app-private data (Android managed installation only).
+       * "data" keeps Tor state so the completion receipt can be sent;
+       * "final" removes what is left.
+       */
+      wipeAppData(config: { phase?: 'data' | 'final' }): Promise<boolean>;
     };
   }
 }
@@ -187,6 +194,8 @@ export interface SecureMemoryNativeModule {
     viewKeyHandle: number;
     lastSyncHeight: number;
   }): Promise<{ newHeight: number; transactions: any[] }>;
+
+  wipeAppData(config: { phase?: 'data' | 'final' }): Promise<boolean>;
 }
 
 export default SecureMemoryNativeModule;

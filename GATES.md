@@ -1,6 +1,6 @@
 # Gates: DAMZ mobile, relay, wallet, and map foundation
 
-OWNS: GATES.md, DEVELOPMENT.md, ARCHITECTURE.md, Cargo.toml, Cargo.lock, bun.lock, .gitignore, apps/**/.gitignore, apps/**/eas.json, apps/**/package.json, apps/**/app.json, apps/runner/index.js, apps/runner/metro.config.js, apps/runner/.env.example, apps/runner/src/app/index.tsx, apps/runner/src/app/_layout.tsx, apps/runner/src/services/**, packages/core/src/monero/**, packages/core/src/relay/**, packages/core/src/tor/**, packages/core/src/payments/**, packages/core/src/index.ts, packages/core/src/__tests__/**, packages/core/jest.setup.js, packages/db/src/index.ts, packages/db/src/payment-notification-replay.ts, packages/db/src/__tests__/payment-notification-replay.test.ts, services/relay/**, services/gateway/**, docs/adr/**, scripts/verify-mobile-dev-build.mjs, scripts/verify-relay-protocol.mjs, scripts/verify-gateway-relay-notifications.mjs
+OWNS: GATES.md, DEVELOPMENT.md, ARCHITECTURE.md, Cargo.toml, Cargo.lock, bun.lock, .gitignore, apps/**/.gitignore, apps/**/eas.json, apps/**/package.json, apps/**/app.json, apps/runner/index.js, apps/runner/metro.config.js, apps/runner/jest.config.js, apps/runner/.env.example, apps/runner/src/app/index.tsx, apps/runner/src/app/_layout.tsx, apps/runner/src/app/delivery/**, apps/runner/src/services/**, packages/core/src/monero/**, packages/core/src/relay/**, packages/core/src/tor/**, packages/core/src/payments/**, packages/core/src/photo/**, packages/core/src/index.ts, packages/core/src/__tests__/**, packages/core/jest.setup.js, packages/db/src/index.ts, packages/db/src/payment-notification-replay.ts, packages/db/src/__tests__/payment-notification-replay.test.ts, services/relay/**, services/gateway/**, docs/adr/**, scripts/verify-mobile-dev-build.mjs, scripts/verify-relay-protocol.mjs, scripts/verify-gateway-relay-notifications.mjs, scripts/verify-photo-attestation-config.mjs
 
 Scope: establish an honest iPhone development path, implement an authenticated and end-to-end encrypted Gateway-to-Runner relay notification path, keep the wallet native boundary fail-closed and usable by non-wallet core modules, and decide whether the discovered offline map work belongs in DAMZ.
 
@@ -70,3 +70,37 @@ Scope: establish an honest iPhone development path, implement an authenticated a
 
 - [ ] G6: a Customer app development build has been installed and launched on the target physical iPhone, with native-feature limitations recorded
   EVIDENCE: pending (target device: iPhone 17)
+
+- [x] G16: Runner's sensor reader converts measured pressure to pascals and rejects unavailable or invalid proof inputs without fabricated values
+  CHECK: bun run --filter @damz/runner test --runInBand
+  EXPECT: /Test Suites: [1-9][0-9]* passed/
+  EVIDENCE: exit=0; shell=PowerShell; cwd=C:\Users\Acer\Documents\Software\2026\DAMZ; path-sha256=1af5b30fb7d01ada3d07f4e02da0daf08db4ce84b36a219768a6c43feb9651e1; path-count=52; EXPECT=matched; output-sha256=1ee034e79c9d1eb53ae5e81140a806e8ddd7e4faf9bb194e03e10fc8cd3e9b91; output-bytes=480
+
+- [x] G17: Runner's native photo-attestation config includes the package plugin and required platform build settings
+  CHECK: node scripts/verify-photo-attestation-config.mjs
+  EXPECT: photo attestation configuration verified
+  EVIDENCE: exit=0; shell=PowerShell; cwd=C:\Users\Acer\Documents\Software\2026\DAMZ; path-sha256=1af5b30fb7d01ada3d07f4e02da0daf08db4ce84b36a219768a6c43feb9651e1; path-count=52; EXPECT=matched; output-sha256=9f4735d189b1d2654172a615116558274aa983436024e250046ef6c3a4566c84; output-bytes=42
+
+- [ ] G18: a trusted photo-attestation issuer enrolls the device key and returns a key-matching certificate chain used for a signed test photo
+  EVIDENCE: pending; no certificate chain or issuer endpoint is configured, and the upstream reference flow expects a server-side signing-key registry and user UUID
+
+- [x] G19: Runner receives and durably displays a real test Gateway notification through the configured relay
+  EVIDENCE: emulator-5554 dev build; isolated Gateway with payment notifications enabled on 127.0.0.1:3006 and relay HTTP on 127.0.0.1:3000, exposed to Runner as http://j54h7mony6vssij7yrwnea63lnhy3ibfsgcliu2dbnhv4jyufunpsxqd.onion. Runner DID did:key:z6MkuwqBq9aYZQy8uzLG5RZ9wQYdSAUFArXNcgW4vLXaLgor; signed monitor callback returned 202 queued event 374ebbd5-97d3-4afc-9336-2ef8c0706ba1. Runner displayed 'Payment confirmed / Order f379e7ae · 12 confirmations / Saved to the encrypted payment history.' and still displayed the same order after force-stop and relaunch.
+
+- [x] G20: after an explicitly approved managed-Android app-data wipe, Runner recreates its identity with a different DID
+  EVIDENCE: emulator-5554 disposable install; Admin wipe a4d19a18-7c4e-4da1-a5a6-0eaf4e0d6043 bound to did:key:z6Mkik7sQYntJ82n44BczJvADfd2xuqvPTqrYsq8BVyndGLG reported completed; Runner logged wipe result 'wiped' and next launch created did:key:z6MkvkDFCAwfHVfAivcrBPvjXdFh9ZdUmBPAp6rcUgZJrkg1 (different DID). Details: target/dev/wipe-smoke-evidence.md
+
+- [x] G21: the Runner identity helper reuses a persisted DID and creates a different DID after the stored identity is erased
+  CHECK: bun run --filter @damz/core test --runInBand --runTestsByPath src/__tests__/DeviceIdentity.test.ts
+  EXPECT: /Test Suites: [1-9][0-9]* passed/
+  EVIDENCE: exit=0; shell=PowerShell; cwd=C:\Users\Acer\Documents\Software\2026\DAMZ; path-sha256=1af5b30fb7d01ada3d07f4e02da0daf08db4ce84b36a219768a6c43feb9651e1; path-count=52; EXPECT=matched; output-sha256=cad8a3f6706a30259a0bf0861333f8a67a162b474c4cc6df6f737b019c15570c; output-bytes=491
+
+- [x] G22: the Runner app typechecks with the native sensor integration
+  CHECK: bun run --filter @damz/runner typecheck
+  EXPECT: Exited with code 0
+  EVIDENCE: exit=0; shell=PowerShell; cwd=C:\Users\Acer\Documents\Software\2026\DAMZ; path-sha256=1af5b30fb7d01ada3d07f4e02da0daf08db4ce84b36a219768a6c43feb9651e1; path-count=52; EXPECT=matched; output-sha256=24d377a9f4c127deb408293bb6d7e47bdd23a8e03d3fe63c5a108976babbe43a; output-bytes=44
+
+- [x] G23: photo signing refuses to create an unattested key before issuer enrollment
+  CHECK: bun run --filter @damz/core test --runInBand --runTestsByPath src/__tests__/fail-loud.contract.test.ts --testNamePattern "does not create an unattested key"
+  EXPECT: /Tests: +[0-9]+ skipped, 1 passed/
+  EVIDENCE: exit=0; shell=PowerShell; cwd=C:\Users\Acer\Documents\Software\2026\DAMZ; path-sha256=1af5b30fb7d01ada3d07f4e02da0daf08db4ce84b36a219768a6c43feb9651e1; path-count=52; EXPECT=matched; output-sha256=5f2d794c83ced6461c07f2058a3d272defe51c88e2891d789bc81facef79cef6; output-bytes=493

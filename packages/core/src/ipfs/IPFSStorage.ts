@@ -214,4 +214,33 @@ export class IPFSStorage {
     );
     return new Uint8Array(decrypted);
   }
+
+  /**
+   * Encrypt and pack everything needed to decrypt into one self-contained blob
+   * (`iv || ciphertext || tag`).
+   *
+   * Use this for storage uploads: {@link encrypt} returns the IV and tag
+   * separately, and a caller that uploads only `ciphertext` (as the delivery
+   * screen did) loses them and makes the blob undecryptable forever.
+   */
+  static async encryptForUpload(data: Uint8Array, key: Uint8Array): Promise<Uint8Array> {
+    const { ciphertext, iv, tag } = await IPFSStorage.encrypt(data, key);
+    const packed = new Uint8Array(iv.length + ciphertext.length + tag.length);
+    packed.set(iv, 0);
+    packed.set(ciphertext, iv.length);
+    packed.set(tag, iv.length + ciphertext.length);
+    return packed;
+  }
+
+  /** Reverse of {@link encryptForUpload}. */
+  static async decryptFromDownload(packed: Uint8Array, key: Uint8Array): Promise<Uint8Array> {
+    // 12-byte IV + 16-byte GCM tag is the minimum this format can carry.
+    if (packed.length < 12 + 16) {
+      throw new Error('IPFSStorage: packed ciphertext is too short to contain an IV and tag.');
+    }
+    const iv = packed.subarray(0, 12);
+    const ciphertext = packed.subarray(12, packed.length - 16);
+    const tag = packed.subarray(packed.length - 16);
+    return IPFSStorage.decrypt(ciphertext, key, iv, tag);
+  }
 }

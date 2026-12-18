@@ -52,6 +52,14 @@ const runnerInbox = await readFile(
   new URL('../apps/runner/src/services/payment-notification-inbox.ts', import.meta.url),
   'utf8',
 );
+const runnerIdentity = await readFile(
+  new URL('../apps/runner/src/services/identity.ts', import.meta.url),
+  'utf8',
+);
+const coreDeviceIdentity = await readFile(
+  new URL('../packages/core/src/identity/DeviceIdentity.ts', import.meta.url),
+  'utf8',
+);
 const runnerHome = await readFile(new URL('../apps/runner/src/app/index.tsx', import.meta.url), 'utf8');
 const runnerEnvExample = await readFile(new URL('../apps/runner/.env.example', import.meta.url), 'utf8');
 assert.ok(
@@ -72,7 +80,16 @@ assert.ok(
   'Runner must install native WebCrypto before loading Expo Router',
 );
 assert.match(runnerMetro, /moduleName === 'crypto'/, 'Runner Metro must map Node crypto to QuickCrypto');
-assert.match(runnerInbox, /SecureStore\.setItemAsync/, 'Runner must persist its DID key in secure storage');
+assert.match(
+  runnerIdentity,
+  /loadOrCreateDeviceIdentity/,
+  'Runner must load its DID through the secure-storage identity helper',
+);
+assert.match(
+  coreDeviceIdentity,
+  /SecureStore\.setItemAsync/,
+  'Runner DID keys must be persisted in platform secure storage',
+);
 assert.match(runnerInbox, /receiveNextPaymentNotification/, 'Runner must decrypt and persist relay events');
 assert.match(runnerInbox, /openedReplayStore\.getLatest\(\)/, 'Runner must restore the latest saved event after relaunch');
 assert.match(runnerInbox, /AppState\.addEventListener/, 'Runner must resume inbox polling with app foreground');

@@ -92,13 +92,16 @@ the PIN itself never crosses into JavaScript.
 make live native memory unreadable to a privileged kernel-level attacker. This limit is
 recorded in `THREAT-MODEL.md`.
 
-**Implementation status:** this is an accepted architectural decision, not an implemented
-native module. The TypeScript façade checks for `SecureMemory` only when a wallet operation
-is invoked, so importing unrelated core functionality does not require the native module.
-Without that module, wallet operations fail closed. This wrapper does not prove the native
-memory, keychain/keystore, biometric, or zeroization guarantees. Platform support and native
-secure-storage migration remain Open Questions in ADR-0028, required before Customer and
-Runner wallet onboarding.
+**Implementation status:** native Swift and Kotlin module scaffolds exist in
+`packages/core/native/secure-memory`, but the Monero backend is a typed *not-linked*
+seam: every wallet operation throws rather than producing keys, and there is deliberately
+no placeholder fallback. The TypeScript façade checks for `SecureMemory` only when a wallet
+operation is invoked, so importing unrelated core functionality does not require the native
+module. Without a real Monero binding, wallet operations fail closed. The native wrappers
+do not yet prove the mlock, keychain/keystore, biometric, or zeroization guarantees (the
+Kotlin and Swift code has not been compiled or exercised on a device as part of this
+repository's automated checks). Platform support and native secure-storage migration remain
+Open Questions in ADR-0028, required before Customer and Runner wallet onboarding.
 
 ## 4. Managed Android Remote App-Data Wipe (ADR-0029)
 

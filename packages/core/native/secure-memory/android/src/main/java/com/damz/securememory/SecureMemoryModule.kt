@@ -3,9 +3,7 @@ package com.damz.securememory
 import android.app.Activity
 import android.content.Context
 import android.content.SharedPreferences
-import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
-import android.os.CancellationSignal
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -17,6 +15,7 @@ import androidx.fragment.app.FragmentActivity
 import com.facebook.react.bridge.*
 import com.facebook.react.modules.core.DeviceEventManagerModule
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
@@ -45,9 +44,34 @@ import javax.crypto.spec.*
  * is a typed "library not linked" seam: every method throws
  * MoneroLibraryNotLinkedError. No wallet secret (mnemonic, seed, spend/view
  * key, PIN) ever crosses to JavaScript, and no external Monero bridge package
- * is used on the secret path. The non-functional MoneroCryptoPlaceholder
- * produces dummy data for tests only.
+ * is used on the secret path.
  */
+
+// Result tuples for the MoneroCrypto interface (top-level: Kotlin does not
+// allow nested type aliases).
+private class Tuple5<A, B, C, D, E>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E) {
+    operator fun component1() = first
+    operator fun component2() = second
+    operator fun component3() = third
+    operator fun component4() = fourth
+    operator fun component5() = fifth
+}
+
+private class Tuple6<A, B, C, D, E, F>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E, val sixth: F) {
+    operator fun component1() = first
+    operator fun component2() = second
+    operator fun component3() = third
+    operator fun component4() = fourth
+    operator fun component5() = fifth
+    operator fun component6() = sixth
+}
+
+/** (mnemonic, spendKeyHex, viewKeyHex, publicSpendKeyHex, publicViewKeyHex, primaryAddress) */
+private typealias MoneroWalletResult = Tuple6<String, String, String, String, String, String>
+
+/** (spendKeyHex, viewKeyHex, publicSpendKeyHex, publicViewKeyHex, primaryAddress) */
+private typealias MoneroKeysResult = Tuple5<String, String, String, String, String>
+
 class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBaseJavaModule(reactContext) {
 
     companion object {
@@ -71,7 +95,6 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
         private val mnemonicHandles = mutableMapOf<Int, String>()
         private val pinHandles = mutableMapOf<Int, String>()
         private val viewKeyHandles = mutableMapOf<Int, ByteArray>()
-        private var handleCounter = 1
 
         // Default network (STAGENET for development, MAINNET for production)
         const val DEFAULT_NETTYPE = "STAGENET"
@@ -80,10 +103,9 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
     private val reactContext: ReactApplicationContext
     private val keyStore: KeyStore
     private val sharedPrefs: SharedPreferences
-    private val executor: java.util.concurrent.Executor
-    private val biometricPrompt: BiometricPrompt
     private var currentPromise: Promise? = null
     private var currentOperation: String? = null
+    private var handleCounter: Int = 1
 
     // Monero crypto backend. In this build it is the typed "library not
     // linked" seam; no external Monero bridge is used on the secret path.
@@ -95,43 +117,15 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
         this.sharedPrefs = reactContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         this.handleCounter = sharedPrefs.getInt(KEY_HANDLE_COUNTER, 1)
 
-        this.executor = ContextCompat.getMainExecutor(reactContext)
-
-        // Initialize BiometricPrompt
-        this.biometricPrompt = BiometricPrompt(
-            reactContext.getCurrentActivity() as FragmentActivity,
-            executor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    currentPromise?.reject("BIOMETRIC_ERROR", "Biometric authentication failed: $errString")
-                    currentPromise = null
-                    currentOperation = null
-                }
-
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    continueAfterBiometricAuth()
-                }
-
-                override fun onAuthenticationFailed() {
-                    currentPromise?.reject("BIOMETRIC_ERROR", "Biometric authentication failed")
-                    currentPromise = null
-                    currentOperation = null
-                }
-            }
-        )
-
         // Initialize Monero crypto implementation.
         // The real Monero C++ library is NOT linked in this build: every
         // MoneroCryptoReal operation throws MoneroLibraryNotLinkedError
-        // (honest not-linked; no silent fake). MoneroCryptoPlaceholder is
-        // non-functional test scaffolding. The constructor cannot throw today;
-        // not verified by a native compiler in this environment.
-        this.moneroCrypto = try {
-            MoneroCryptoReal()
-        } catch (e: Exception) {
-            Log.w(NAME, "Monero C++ library not linked, using placeholder: ${e.message}")
-            MoneroCryptoPlaceholder()
-        }
+        // (honest not-linked; no silent fake). The constructor cannot throw
+        // today; not verified by a native compiler in this environment.
+        // The only implementation is the typed not-linked seam: it throws
+        // MoneroLibraryNotLinkedError for every operation rather than producing
+        // dummy keys. There is deliberately no placeholder fallback.
+        this.moneroCrypto = MoneroCryptoReal()
     }
 
     override fun getName(): String = NAME
@@ -154,7 +148,7 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
                 // Check if wallet already exists
                 if (hasWallet()) {
                     promise.reject("WALLET_EXISTS", "Wallet already exists on device")
-                    return
+                    return@authenticateAndExecute
                 }
 
                 // Generate 25-word mnemonic + derive keys (REAL Monero implementation)
@@ -172,7 +166,9 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
                 storeInKeyStore(ALIAS_VIEW_KEY, viewKeyBytes)
                 storeInKeyStore(ALIAS_PRIMARY_ADDRESS, primaryAddress.toByteArray(StandardCharsets.UTF_8))
                 storeInKeyStore(ALIAS_RESTORE_HEIGHT, ByteBuffer.allocate(8).putLong(0L).array())
-                storeInKeyStore(ALIAS_WALLET_EXISTS, ByteArray(1).also { it[0] = 1 })
+                storeMeta(ALIAS_PRIMARY_ADDRESS, primaryAddress)
+                storeMeta(ALIAS_RESTORE_HEIGHT, "0")
+                sharedPrefs.edit().putBoolean("wallet_exists", true).apply()
 
                 // Clear any existing derived view key
                 tryDeleteKey(ALIAS_DERIVED_VIEW_KEY)
@@ -218,7 +214,9 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
                 storeInKeyStore(ALIAS_VIEW_KEY, viewKeyBytes)
                 storeInKeyStore(ALIAS_PRIMARY_ADDRESS, primaryAddress.toByteArray(StandardCharsets.UTF_8))
                 storeInKeyStore(ALIAS_RESTORE_HEIGHT, ByteBuffer.allocate(8).putLong(restoreHeight).array())
-                storeInKeyStore(ALIAS_WALLET_EXISTS, ByteArray(1).also { it[0] = 1 })
+                storeMeta(ALIAS_PRIMARY_ADDRESS, primaryAddress)
+                storeMeta(ALIAS_RESTORE_HEIGHT, restoreHeight.toString())
+                sharedPrefs.edit().putBoolean("wallet_exists", true).apply()
 
                 // Clear any existing derived view key
                 tryDeleteKey(ALIAS_DERIVED_VIEW_KEY)
@@ -257,6 +255,10 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
                 tryDeleteKey(ALIAS_WALLET_EXISTS)
                 tryDeleteKey(ALIAS_PIN_SALT)
                 tryDeleteKey(ALIAS_DERIVED_VIEW_KEY)
+                sharedPrefs.edit().remove("meta_$ALIAS_PRIMARY_ADDRESS")
+                    .remove("meta_$ALIAS_RESTORE_HEIGHT")
+                    .putBoolean("wallet_exists", false)
+                    .apply()
 
                 // Clear in-memory handles
                 mnemonicHandles.clear()
@@ -272,21 +274,25 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun createSubaddress(config: ReadableMap, promise: Promise) {
+        currentPromise = promise
+        currentOperation = "createSubaddress"
         val accountIndex = config.getInt("accountIndex")
         val label = config.getString("label") ?: ""
 
-        try {
-            val spendKeyHex = getFromKeyStoreHex(ALIAS_SPEND_KEY) ?: throw Exception("Spend key not found")
-            val viewKeyHex = getFromKeyStoreHex(ALIAS_VIEW_KEY) ?: throw Exception("View key not found")
+        authenticateAndExecute("Authenticate to create subaddress") {
+            try {
+                val spendKeyHex = getFromKeyStoreHex(ALIAS_SPEND_KEY) ?: throw Exception("Spend key not found")
+                val viewKeyHex = getFromKeyStoreHex(ALIAS_VIEW_KEY) ?: throw Exception("View key not found")
 
-            val (address, index) = moneroCrypto.createSubaddress(accountIndex.toInt(), label, spendKeyHex, viewKeyHex)
+                val (address, index) = moneroCrypto.createSubaddress(accountIndex.toInt(), label, spendKeyHex, viewKeyHex)
 
-            promise.resolve(mapOf(
-                "address" to address,
-                "index" to index
-            ))
-        } catch (e: Exception) {
-            promise.reject("SECURE_MEMORY_ERROR", e.message, e)
+                promise.resolve(mapOf(
+                    "address" to address,
+                    "index" to index
+                ))
+            } catch (e: Exception) {
+                promise.reject("SECURE_MEMORY_ERROR", e.message, e)
+            }
         }
     }
 
@@ -358,12 +364,11 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun getPrimaryAddress(promise: Promise) {
-        try {
-            val address = getFromKeyStoreString(ALIAS_PRIMARY_ADDRESS)
-                ?: throw Exception("Primary address not found")
+        val address = getMeta(ALIAS_PRIMARY_ADDRESS)
+        if (address == null) {
+            promise.reject("SECURE_MEMORY_ERROR", "Primary address not found")
+        } else {
             promise.resolve(address)
-        } catch (e: Exception) {
-            promise.reject("SECURE_MEMORY_ERROR", e.message, e)
         }
     }
 
@@ -379,13 +384,8 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
 
     @ReactMethod
     fun setRestoreHeight(height: Double, promise: Promise) {
-        try {
-            val heightLong = height.toLong()
-            storeInKeyStore(ALIAS_RESTORE_HEIGHT, ByteBuffer.allocate(8).putLong(heightLong).array())
-            promise.resolve(null)
-        } catch (e: Exception) {
-            promise.reject("SECURE_MEMORY_ERROR", e.message, e)
-        }
+        storeMeta(ALIAS_RESTORE_HEIGHT, height.toLong().toString())
+        promise.resolve(null)
     }
 
     @ReactMethod
@@ -399,6 +399,8 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
             try {
                 val mnemonicBytes = getFromKeyStore(ALIAS_MNEMONIC) ?: throw Exception("Mnemonic not found")
                 val mnemonic = String(mnemonicBytes, StandardCharsets.UTF_8)
+                // Kotlin Strings cannot be zeroized; at least clear the buffer.
+                mnemonicBytes.fill(0)
 
                 // Show in native non-copyable, non-screenshotable view
                 showRecoveryPhraseView(mnemonic) {
@@ -481,8 +483,13 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
     private var biometricContinuation: (() -> Unit)? = null
 
     private fun authenticateAndExecute(prompt: String, onSuccess: () -> Unit) {
-        val activity = reactContext.getCurrentActivity()
-            ?: throw Exception("No current activity")
+        val activity = reactContext.getCurrentActivity() as? FragmentActivity
+        if (activity == null) {
+            currentPromise?.reject("BIOMETRIC_ERROR", "No foreground activity for biometric prompt")
+            currentPromise = null
+            currentOperation = null
+            return
+        }
 
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle("DAMZ Authentication")
@@ -491,18 +498,33 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
             .setConfirmationRequired(true)
             .build()
 
-        biometricPrompt.authenticate(promptInfo)
+        // Store the continuation BEFORE authenticating: the success callback can
+        // fire while this call is still unwinding. The previous order lost it.
+        synchronized(this) { biometricContinuation = onSuccess }
 
-        // Store the continuation
-        synchronized(this) {
-            biometricContinuation = onSuccess
-        }
-    }
+        val executor = ContextCompat.getMainExecutor(reactContext)
+        BiometricPrompt(activity, executor, object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                synchronized(this@SecureMemoryModule) { biometricContinuation = null }
+                currentPromise?.reject("BIOMETRIC_ERROR", "Biometric authentication failed: $errString")
+                currentPromise = null
+                currentOperation = null
+            }
 
-    private fun continueAfterBiometricAuth() {
-        val continuation = synchronized(this) { biometricContinuation }
-        biometricContinuation = null
-        continuation?.invoke()
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                val continuation = synchronized(this@SecureMemoryModule) {
+                    val pending = biometricContinuation
+                    biometricContinuation = null
+                    pending
+                }
+                currentPromise = null
+                currentOperation = null
+                continuation?.invoke()
+            }
+
+            // One failed attempt is retryable; the system prompt stays open.
+            override fun onAuthenticationFailed() = Unit
+        }).authenticate(promptInfo)
     }
 
     private fun processGetPrivateViewKey(pinHandle: Int, promise: Promise) {
@@ -546,6 +568,18 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
                 .setKeySize(256)
                 .setUserAuthenticationRequired(true)
                 .setInvalidatedByBiometricEnrollment(true)
+                .apply {
+                    // The module never binds a CryptoObject to BiometricPrompt,
+                    // so per-use authentication would make every read fail with
+                    // UserNotAuthenticatedException. A short validity window
+                    // still requires a biometric prompt before each operation.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        setUserAuthenticationParameters(30, KeyProperties.AUTH_BIOMETRIC_STRONG)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        setUserAuthenticationValidityDurationSeconds(30)
+                    }
+                }
                 .build()
             keyGenerator.init(spec)
             val key = keyGenerator.generateKey()
@@ -588,7 +622,7 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
             return cipher.doFinal(encrypted)
         } catch (e: Exception) {
             Log.e(NAME, "Failed to get from KeyStore: $alias", e)
-            return null
+            throw Exception("KeyStore read failed for $alias: ${e.message}", e)
         }
     }
 
@@ -610,19 +644,18 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
         }
     }
 
-    private fun hasWallet(): Boolean {
-        return try {
-            val data = getFromKeyStore(ALIAS_WALLET_EXISTS)
-            data != null && data.size == 1 && data[0] == 1
-        } catch (e: Exception) {
-            false
-        }
+    // Non-secret wallet metadata lives in SharedPreferences: reading it must
+    // not require biometric authentication, and the encrypted database already
+    // holds the same public address/height.
+    private fun storeMeta(alias: String, value: String) {
+        sharedPrefs.edit().putString("meta_$alias", value).apply()
     }
 
-    private fun getRestoreHeight(): Long {
-        val data = getFromKeyStore(ALIAS_RESTORE_HEIGHT)
-        return data?.let { ByteBuffer.wrap(it).long } ?: 0L
-    }
+    private fun getMeta(alias: String): String? = sharedPrefs.getString("meta_$alias", null)
+
+    private fun hasWallet(): Boolean = sharedPrefs.getBoolean("wallet_exists", false)
+
+    private fun getRestoreHeight(): Long = getMeta(ALIAS_RESTORE_HEIGHT)?.toLongOrNull() ?: 0L
 
     // =========================================================================
     // Opaque Handle Management
@@ -704,38 +737,6 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
         fun syncWithGateway(gatewayOnion: String, viewKeyHex: String, lastSyncHeight: Long, nettype: String): Pair<Long, List<Map<String, Any>>>
     }
 
-    /**
-     * Result of generateWallet: (mnemonic, spendKeyHex, viewKeyHex, publicSpendKeyHex, publicViewKeyHex, primaryAddress)
-     */
-    private typealias MoneroWalletResult = Tuple6<String, String, String, String, String, String>
-
-    /**
-     * Result of deriveKeysFromMnemonic: (spendKeyHex, viewKeyHex, publicSpendKeyHex, publicViewKeyHex, primaryAddress)
-     */
-    private typealias MoneroKeysResult = Tuple5<String, String, String, String, String>
-
-    // Helper tuple types since Kotlin doesn't have built-in Tuple5/Tuple6
-    private class Tuple5<A, B, C, D, E>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E) {
-        operator fun component1() = first
-        operator fun component2() = second
-        operator fun component3() = third
-        operator fun component4() = fourth
-        operator fun component5() = fifth
-    }
-
-    private class Tuple6<A, B, C, D, E, F>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E, val sixth: F) {
-        operator fun component1() = first
-        operator fun component2() = second
-        operator fun component3() = third
-        operator fun component4() = fourth
-        operator fun component5() = fifth
-        operator fun component6() = sixth
-    }
-
-    // Fun extension to enable destructuring of Tuple5/Tuple6
-    private infix fun <A, B, C, D, E> Tuple5<A, B, C, D, E>.toTuple() = this
-    private infix fun <A, B, C, D, E, F> Tuple6<A, B, C, D, E, F>.toTuple() = this
-
     // =========================================================================
     // Real Monero C++ Implementation (via JNI)
     // =========================================================================
@@ -788,58 +789,53 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
         message: String = "Monero C++ library not linked; secret path unavailable (ADR-0028)."
     ) : Exception(message)
 
+
     // =========================================================================
-    // Monero Crypto Placeholder
+    // Managed app-data wipe (ADR-0029)
     // =========================================================================
 
-    /** Non-functional test scaffolding: dummy data only; never the real secret path. */
-    private class MoneroCryptoPlaceholder : MoneroCrypto {
-        override fun generateWallet(language: String, nettype: String): MoneroWalletResult {
-            // Placeholder: Generate 25 words from Monero wordlist
-            val mnemonic = List(25) { "word" }.joinToString(" ")
-            val spendKeyHex = "0".repeat(64)
-            val viewKeyHex = "0".repeat(64)
-            val publicSpendKeyHex = "0".repeat(64)
-            val publicViewKeyHex = "0".repeat(64)
-            val address = "4" + "0".repeat(94) // Mainnet address prefix
-            return Tuple6(mnemonic, spendKeyHex, viewKeyHex, publicSpendKeyHex, publicViewKeyHex, address)
-        }
+    /**
+     * Erase DAMZ app-private data after the JavaScript layer has closed its
+     * databases. Two phases let the caller send the signed completion receipt:
+     *  - "data": keys, databases, preferences and files, keeping the Tor state
+     *    needed for the receipt request;
+     *  - "final": everything that is left (including Tor state).
+     * This is best effort and is not proof of physical flash sanitization.
+     */
+    @ReactMethod
+    fun wipeAppData(config: ReadableMap, promise: Promise) {
+        try {
+            val context = reactContext
+            val keepTor = (config.getString("phase") ?: "data") == "data"
 
-        override fun deriveKeysFromMnemonic(mnemonic: String, nettype: String): MoneroKeysResult {
-            // Placeholder: Derive keys from mnemonic
-            val spendKeyHex = "0".repeat(64)
-            val viewKeyHex = "0".repeat(64)
-            val publicSpendKeyHex = "0".repeat(64)
-            val publicViewKeyHex = "0".repeat(64)
-            val address = "4" + "0".repeat(94)
-            return Tuple5(spendKeyHex, viewKeyHex, publicSpendKeyHex, publicViewKeyHex, address)
-        }
+            mnemonicHandles.clear()
+            pinHandles.clear()
+            viewKeyHandles.clear()
 
-        override fun createSubaddress(accountIndex: Int, label: String, spendKeyHex: String, viewKeyHex: String): Pair<String, Int> {
-            val address = "8" + "0".repeat(94) // Subaddress prefix
-            return Pair(address, accountIndex)
-        }
+            // This app's AndroidKeyStore entries (DAMZ keys and the
+            // expo-secure-store wrapping keys). The DID needed for the receipt
+            // is held in memory by the caller at this point.
+            val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            keyStore.aliases().toList().forEach { alias -> keyStore.deleteEntry(alias) }
 
-        override fun createTransaction(
-            destinationAddress: String, amountPiconero: String, priority: Int, unlockTime: Long,
-            spendKeyHex: String, viewKeyHex: String, publicSpendKeyHex: String, publicViewKeyHex: String,
-            restoreHeight: Long, nettype: String
-        ): Triple<String, String, String> {
-            return Triple("tx_hex_placeholder", "txid_placeholder", "fee_placeholder")
-        }
+            // Encrypted databases (WatermelonDB, Signal) and their sidecars.
+            context.databaseList().forEach { name -> context.deleteDatabase(name) }
 
-        override fun estimateFee(amountPiconero: String, priority: Int, nettype: String): String {
-            return "1000000000" // Placeholder fee in piconero
-        }
+            // Module metadata and expo-secure-store ciphertext.
+            val dataDir = File(context.applicationInfo.dataDir)
+            File(dataDir, "shared_prefs").listFiles()?.forEach { it.delete() }
 
-        override fun decodeAddress(address: String, nettype: String): Triple<Boolean, Boolean, String> {
-            val isValid = address.length == 95 && (address.startsWith("4") || address.startsWith("8"))
-            val isSubaddress = address.startsWith("8")
-            return Triple(isValid, isSubaddress, nettype)
-        }
+            // App-private files and caches (Expo files, exports, Tor state).
+            context.filesDir.listFiles()?.forEach { file ->
+                if (keepTor && file.name == "damz-tor") return@forEach
+                file.deleteRecursively()
+            }
+            context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+            context.noBackupFilesDir?.listFiles()?.forEach { it.deleteRecursively() }
 
-        override fun syncWithGateway(gatewayOnion: String, viewKeyHex: String, lastSyncHeight: Long, nettype: String): Pair<Long, List<Map<String, Any>>> {
-            return Pair(lastSyncHeight + 100, emptyList())
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("WIPE_ERROR", e.message, e)
         }
     }
 
@@ -874,7 +870,7 @@ class SecureMemoryModule(reactContext: ReactApplicationContext) : ReactContextBa
             val input = ByteArrayOutputStream()
             input.write(t)
             input.write(info)
-            input.write(counter.toByte())
+            input.write(counter)
             t = hkdf.doFinal(input.toByteArray())
             okm.write(t)
             counter++

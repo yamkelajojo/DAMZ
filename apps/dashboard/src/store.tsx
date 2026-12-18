@@ -1,44 +1,16 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 
-// Dashboard state — simple single-user store
-// Option C: .onion auth boundary. No DID signing per request.
-// All API calls go to admin service .onion over Tor.
+// Dashboard state — simple single-user store.
+// API calls are signed with the Admin DID (see `api.ts`).
 
-export type DashboardState = {
-  // Current screen navigation
-  currentScreen: 'runner-registry' | 'sse-monitor' | 'platform-settings' | 'wipe-commands'
-  setCurrentScreen: (screen: DashboardState['currentScreen']) => void
+export type Screens =
+  | 'runner-registry'
+  | 'sse-monitor'
+  | 'platform-settings'
+  | 'wipe-commands'
 
-  // Runner registry data
-  runners: Runner[]
-  setRunners: (runners: Runner[]) => void
-  loadingRunners: boolean
-  setLoadingRunners: (loading: boolean) => void
-
-  // SSE events
-  events: SseEvent[]
-  setEvents: (events: SseEvent[]) => void
-  loadingEvents: boolean
-  setLoadingEvents: (loading: boolean) => void
-
-  // Platform settings
-  settings: PlatformSettingsType
-  setSettings: (settings: PlatformSettingsType) => void
-
-  // Wipe commands
-  wipeCommands: WipeCommand[]
-  setWipeCommands: (commands: WipeCommand[]) => void
-  loadingWipeCommands: boolean
-  setLoadingWipeCommands: (loading: boolean) => void
-
-  // Error handling
-  error: string | null
-  setError: (error: string | null) => void
-  clearError: () => void
-}
-
-interface Runner {
+export type Runner = {
   id: string
   did: string
   onionAddress: string
@@ -47,30 +19,61 @@ interface Runner {
   lastActiveAt: number | null
 }
 
-interface SseEvent {
+export type SseEvent = {
   id: string
-  type: 'strike.created' | 'runner.banned' | 'dispute.updated' | 'setting.changed' | 'wipe.pending'
+  type: string
   timestamp: number
   message: string
 }
 
-interface PlatformSettingsType {
+export type PlatformSettingsType = {
   feeAddress: string
   minOrderZar: string
 }
 
-interface WipeCommand {
+export type WipeCommand = {
   id: string
   targetDid: string
   targetApp: 'customer' | 'runner'
-  reason: 'device_lost' | 'device_retired' | 'security_incident'
+  reason: string
   nonce: string
   issuedAt: number
   expiresAt: number
   status: 'pending' | 'accepted' | 'completed' | 'expired' | 'cancelled'
 }
 
-export const useStore = create<DashboardState>(
+export type DashboardState = {
+  currentScreen: Screens
+  setCurrentScreen: (screen: Screens) => void
+
+  runners: Runner[]
+  setRunners: (runners: Runner[]) => void
+  loadingRunners: boolean
+  setLoadingRunners: (loading: boolean) => void
+
+  events: SseEvent[]
+  setEvents: (events: SseEvent[]) => void
+  addEvent: (event: SseEvent) => void
+  loadingEvents: boolean
+  setLoadingEvents: (loading: boolean) => void
+
+  settings: PlatformSettingsType
+  setSettings: (settings: PlatformSettingsType) => void
+
+  wipeCommands: WipeCommand[]
+  setWipeCommands: (commands: WipeCommand[]) => void
+  loadingWipeCommands: boolean
+  setLoadingWipeCommands: (loading: boolean) => void
+
+  error: string | null
+  setError: (error: string | null) => void
+  clearError: () => void
+}
+
+/** Newest first, bounded so a long-running monitor cannot grow without limit. */
+const MAX_EVENTS = 50
+
+export const useStore = create<DashboardState>()(
   persist(
     (set) => ({
       currentScreen: 'runner-registry',
@@ -82,7 +85,9 @@ export const useStore = create<DashboardState>(
       setLoadingRunners: (loading) => set({ loadingRunners: loading }),
 
       events: [],
-      setEvents: (events) => set({ events }),
+      setEvents: (events) => set({ events: events.slice(0, MAX_EVENTS) }),
+      addEvent: (event) =>
+        set((state) => ({ events: [event, ...state.events].slice(0, MAX_EVENTS) })),
       loadingEvents: false,
       setLoadingEvents: (loading) => set({ loadingEvents: loading }),
 
@@ -103,8 +108,13 @@ export const useStore = create<DashboardState>(
     }),
     {
       name: 'damz-dashboard-storage',
-      // Only persist non-sensitive data. Nothing secret in this store.
-      // The .onion boundary provides network auth; store is just UI state.
+      // Persist only the operator's view preferences. Cached API data and
+      // transient loading/error flags must not survive a reload: they would
+      // show stale runners or a stuck spinner before the first fetch.
+      partialize: (state) => ({
+        currentScreen: state.currentScreen,
+        settings: state.settings,
+      }),
     }
   )
 )

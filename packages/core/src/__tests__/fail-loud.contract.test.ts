@@ -6,6 +6,7 @@
  */
 
 import { generateLocationProofPOE } from '@ajna-inc/poe-proofs';
+import { PhotoAttest } from '@realreel/photo-attest';
 import { PhotoAttestation } from '../photo/PhotoAttestation';
 import { IPFSStorage } from '../ipfs/IPFSStorage';
 import { ZKProofManager } from '../zk/ZKProofManager';
@@ -42,7 +43,7 @@ describe('ZKProofManager', () => {
 
     await manager.generateLocationProof({
       coordinates: { latitude: 34.05, longitude: -118.24 },
-      deliveryGeohash: '9q5',
+      deliveryGeohash: '9q5ctqs78',
       radiusMeters: 100,
       sensor: MEASURED_SENSOR,
       contextHash: 1234,
@@ -63,6 +64,46 @@ describe('ZKProofManager', () => {
         sessionId: 7,
       })
     );
+  });
+
+  it('refuses to prove a location outside the delivery radius', async () => {
+    await expect(
+      ZKProofManager.getInstance().generateLocationProof({
+        // Cape Town, while the delivery cell is in Los Angeles.
+        coordinates: { latitude: -33.9249, longitude: 18.4241 },
+        deliveryGeohash: '9q5ctqs78k1c',
+        radiusMeters: 100,
+        sensor: MEASURED_SENSOR,
+        contextHash: 1,
+        sessionId: 2,
+      })
+    ).rejects.toThrow(/outside the delivery radius/);
+  });
+
+  it('refuses a delivery geohash that is too short for the radius', async () => {
+    await expect(
+      ZKProofManager.getInstance().generateLocationProof({
+        coordinates: { latitude: 34.05, longitude: -118.24 },
+        deliveryGeohash: '9q5',
+        radiusMeters: 100,
+        sensor: MEASURED_SENSOR,
+        contextHash: 1,
+        sessionId: 2,
+      })
+    ).rejects.toThrow(/needs 8 geohash characters/);
+  });
+
+  it('rejects non-finite sensor values', async () => {
+    await expect(
+      ZKProofManager.getInstance().generateLocationProof({
+        coordinates: { latitude: 34.05, longitude: -118.24 },
+        deliveryGeohash: '9q5ctqs78',
+        radiusMeters: 100,
+        sensor: { ...MEASURED_SENSOR, pressurePa: Number.NaN },
+        contextHash: 1,
+        sessionId: 2,
+      })
+    ).rejects.toThrow(/measured sensor data is required/);
   });
 });
 
@@ -126,9 +167,36 @@ describe('IPFSStorage', () => {
 
     await expect(storage.unpin('QmTest...')).rejects.toThrow(/not implemented/);
   });
+
+  it('round-trips a packed upload blob, so IV and tag are not lost', async () => {
+    const { webcrypto } = require('node:crypto') as typeof import('node:crypto');
+    if (!globalThis.crypto?.subtle) {
+      Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto });
+    }
+    const key = new Uint8Array(32).fill(7);
+    const plaintext = new TextEncoder().encode('delivery proof bundle');
+
+    const packed = await IPFSStorage.encryptForUpload(plaintext, key);
+    await expect(IPFSStorage.decryptFromDownload(packed, key)).resolves.toEqual(plaintext);
+    await expect(
+      IPFSStorage.decryptFromDownload(packed, new Uint8Array(32).fill(8)),
+    ).rejects.toThrow();
+    await expect(IPFSStorage.decryptFromDownload(new Uint8Array(10), key)).rejects.toThrow(
+      /too short/,
+    );
+  });
 });
 
 describe('PhotoAttestation', () => {
+  it('does not create an unattested key when enrollment has not completed', async () => {
+    jest.mocked(PhotoAttest.hasKey).mockResolvedValue(false);
+
+    await expect(PhotoAttestation.getInstance().initialize()).rejects.toThrow(
+      /server-issued hardware-attestation enrollment/,
+    );
+    expect(PhotoAttest.generateKey).not.toHaveBeenCalled();
+  });
+
   it('requires a media path before signing', async () => {
     const attestation = PhotoAttestation.getInstance();
 

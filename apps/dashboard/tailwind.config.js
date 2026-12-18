@@ -3,7 +3,7 @@ export default {
   darkMode: ["class"],
   content: [
     "./index.html",
-    "./src/**.{js,ts,jsx,tsx}",
+    "./src/**/*.{js,ts,jsx,tsx}",
     "./packages/ui/src/**/*.{js,ts,jsx,tsx}",
   ],
   theme: {
@@ -17,7 +17,7 @@ export default {
         surface: "var(--gray-100)",
         border: "var(--gray-200)",
         fg: "var(--gray-900)",
-        fg-secondary: "var(--gray-600)",
+        "fg-secondary": "var(--gray-600)",
         muted: "var(--gray-500)",
       },
     },

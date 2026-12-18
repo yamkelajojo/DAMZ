@@ -1,10 +1,18 @@
-import { ConfigPlugin, withAppBuildGradle, withMainApplication, withPodfile, withXcodeProject } from '@expo/config-plugins';
+import {
+  ConfigPlugin,
+  withAppBuildGradle,
+  withDangerousMod,
+  withMainApplication,
+  withPodfile,
+  withXcodeProject,
+} from '@expo/config-plugins';
+import { mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { join } from 'path';
 
 /**
  * Expo Config Plugin for SecureMemory Native Module
  *
- * Adds the SecureMemory native module to both iOS and Android
- * for secure wallet operations with biometric authentication.
+ * Adds the SecureMemory native module to both iOS and Android.
  *
  * ADR-0028: all wallet secrets remain in native memory; no secret crosses to JS.
  *
@@ -24,12 +32,17 @@ export interface WithSecureMemoryOptions {
 
 const DEFAULT_SECURE_MEMORY_PACKAGE = 'com.damz.securememory.SecureMemoryPackage';
 
+// Relative to the app root (`apps/<app>`).
+const SECURE_MEMORY_ANDROID_SOURCE =
+  '../../packages/core/native/secure-memory/android/src/main/java/com/damz/securememory';
+
 // iOS: SecureMemory pod source, relative to `apps/<app>/ios` -> repo root.
 const SECURE_MEMORY_IOS_DIR = '../../../packages/core/native/secure-memory/ios';
 
+const ANDROID_SOURCE_FILES = ['SecureMemoryModule.kt', 'SecureMemoryPackage.kt'];
+
 function resolvePackageName(config: any, options?: WithSecureMemoryOptions): string {
   if (options?.secureMemoryPackage) return options.secureMemoryPackage;
-  // Derive per-app default from the Android namespace when available.
   const androidPackage: string | undefined = (config as any)?.android?.package;
   if (androidPackage && androidPackage.endsWith('.runner')) {
     return 'com.damz.runner.securememory.SecureMemoryPackage';
@@ -37,85 +50,96 @@ function resolvePackageName(config: any, options?: WithSecureMemoryOptions): str
   return DEFAULT_SECURE_MEMORY_PACKAGE;
 }
 
-// Android: Add package to MainApplication
-const withSecureMemoryAndroid: ConfigPlugin<WithSecureMemoryOptions> = (config, options) => {
-  return withMainApplication(config, (config) => {
-    if (config.modResults.language === 'kotlin') {
+// Android: register the package in MainApplication
+const withSecureMemoryAndroid: ConfigPlugin<WithSecureMemoryOptions> = (config, options) =>
+  withMainApplication(config, (config) => {
+    // Expo's mod compiler reports 'kt' | 'java' (older templates said
+    // 'kotlin'), so compare against both. The previous check only accepted
+    // 'kotlin' and therefore never injected anything.
+    const language = String(config.modResults.language);
+    if (language === 'kt' || language === 'kotlin') {
       const contents = config.modResults.contents;
       const packageName = resolvePackageName(config, options);
 
-      // Add import
       const importStatement = `import ${packageName};`;
       if (!contents.includes(importStatement)) {
         const importRegex = /(import expo\.modules\.ExpoReactHostFactory;)/;
         config.modResults.contents = contents.replace(
           importRegex,
-          `$1\n${importStatement}`
+          `$1\n${importStatement}`,
         );
       }
 
-      // Add package to package list
       const shortName = packageName.split('.').pop();
-      const packageAddition = `          add(${shortName}())`;
-      if (!contents.includes(`add(${shortName}())`)) {
+      if (!config.modResults.contents.includes(`add(${shortName}())`)) {
         const packageListRegex = /(PackageList\(this\)\.packages\.apply \{[\s\S]*?)(\s+\}\s*\))/;
         config.modResults.contents = config.modResults.contents.replace(
           packageListRegex,
-          `$1\n${packageAddition}$2`
+          `$1\n          add(${shortName}())$2`,
         );
       }
     }
     return config;
   });
-};
 
-// Android: Add secure memory module files
-const withSecureMemoryAndroidFiles: ConfigPlugin = (config) => {
-  return withAppBuildGradle(config, (config) => {
-    // The module files need to be copied to the app's source tree.
-    // Canonical source: packages/core/native/secure-memory/android.
-    // This is handled during prebuild; no Gradle-level change is required.
-    return config;
-  });
-};
+// Android: copy the canonical Kotlin sources into the app tree under the
+// app-specific package. Without this, a clean prebuild has the MainApplication
+// import but no class to resolve it.
+const withSecureMemoryAndroidFiles: ConfigPlugin<WithSecureMemoryOptions> = (config, options) =>
+  withDangerousMod(config, [
+    'android',
+    async (config) => {
+      const projectRoot = config.modRequest.projectRoot;
+      const packageName = resolvePackageName(config, options);
+      const sourceDir = join(projectRoot, SECURE_MEMORY_ANDROID_SOURCE);
+      const targetDir = join(
+        projectRoot,
+        'android/app/src/main/java',
+        ...packageName.split('.'),
+      );
+      mkdirSync(targetDir, { recursive: true });
 
-// iOS: Add SecureMemory to Podfile
-const withSecureMemoryIOS: ConfigPlugin = (config) => {
-  return withPodfile(config, (config) => {
+      for (const file of ANDROID_SOURCE_FILES) {
+        const source = readFileSync(join(sourceDir, file), 'utf8');
+        const rewritten = source.replace(/^package\s+\S+\s*$/m, `package ${packageName}`);
+        writeFileSync(join(targetDir, file), rewritten);
+      }
+
+      return config;
+    },
+  ]);
+
+// iOS: add the SecureMemory pod (its source lives in the canonical tree).
+const withSecureMemoryIOS: ConfigPlugin = (config) =>
+  withPodfile(config, (config) => {
     const podfile = config.modResults.contents;
-
-    // Add the SecureMemory pod from local path
     const secureMemoryPod = `  pod 'SecureMemory', :path => '${SECURE_MEMORY_IOS_DIR}'`;
 
     if (!podfile.includes('SecureMemory')) {
-      // Add after the Expo pods
       const targetRegex = /(target '.*' do[\s\S]*?)(\s+end)/;
       config.modResults.contents = podfile.replace(
         targetRegex,
-        `$1\n${secureMemoryPod}$2`
+        `$1\n${secureMemoryPod}$2`,
       );
     }
 
     return config;
   });
-};
 
-// iOS: Copy SecureMemory Swift files to the project
-const withSecureMemoryIOSFiles: ConfigPlugin = (config) => {
-  return withXcodeProject(config, (config) => {
-    // Add the SecureMemory group and files to the Xcode project.
-    // Canonical source: packages/core/native/secure-memory/ios.
-    // The actual file copying happens during prebuild; no project edit needed.
-    return config;
-  });
-};
+// iOS: the pod includes the Swift sources directly; no Xcode file edits needed.
+const withSecureMemoryIOSFiles: ConfigPlugin = (config) =>
+  withXcodeProject(config, (config) => config);
 
-// Main plugin
+// Kept for apps that customise Gradle; currently no Gradle change is required.
+const withSecureMemoryAppGradle: ConfigPlugin = (config) =>
+  withAppBuildGradle(config, (config) => config);
+
 export const withSecureMemory: ConfigPlugin<WithSecureMemoryOptions> = (config, options) => {
   config = withSecureMemoryAndroid(config, options);
-  config = withSecureMemoryAndroidFiles(config);
+  config = withSecureMemoryAndroidFiles(config, options);
   config = withSecureMemoryIOS(config);
   config = withSecureMemoryIOSFiles(config);
+  config = withSecureMemoryAppGradle(config);
   return config;
 };
 

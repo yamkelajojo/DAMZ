@@ -24,7 +24,10 @@ no corresponding client table is added. Similarly named client mirrors are separ
 records; the Admin API contract, rather than a shared mobile schema, connects them
 (ADR-0007, ADR-0029, ADR-0043).
 
-**Stack**: Rust + Axum + SQLCipher (via `sqlx` with `sqlcipher` feature) + `arti` for Tor.
+**Stack**: Rust + Axum + SQLCipher + `arti` for Tor. The SQLite library used by `sqlx`
+must be built against SQLCipher (for example a system SQLCipher or a patched
+`libsqlite3-sys`); `PRAGMA key` is a silent no-op on plain SQLite. The service now checks
+`PRAGMA cipher_version` at startup and refuses to run when SQLCipher is unavailable.
 
 ---
 
@@ -54,6 +57,8 @@ All endpoints require **DID-signed requests** (Ed25519). Server verifies signatu
 | `GET` | `/sync/directory?cursor=<opaque>` | Paginated runner directory (discovery) | Both apps |
 | `GET` | `/sync/disputes?cursor=<opaque>` | Paginated disputes | Customer: own; Runner: against them |
 | `GET` | `/sync/wipe` | At most one target-bound pending app-data wipe command | Verified managed Android Customer/Runner installation only |
+| `GET` | `/admin/wipes` | Recent wipe commands with status (Admin dashboard) | Admin DID only |
+| `GET` | `/admin/disputes` | Every dispute, newest first (Admin dashboard) | Admin DID only |
 
 The wipe endpoint returns a command only when the authenticated DID and app role match an
 unexpired `wipe_pending` row and the installation's managed-Android eligibility is
@@ -95,6 +100,23 @@ The target acknowledges only its own command:
 The signed acknowledgement uses the existing target-DID request headers. `completed` is
 sent after the local native handler succeeds and before the remaining DID credential is
 deleted; an unsuccessful or unsent receipt is never synthesized by the server.
+
+**Request signing.** A normal request signs `timestamp (LE i64) || nonce || body`, where
+`body` is the exact request bytes. Wipe routes sign
+`timestamp (LE i64) || nonce || app_role || body` (`app_role` is the UTF-8
+`X-DAMZ-App` value; `body` is empty for `GET /sync/wipe`). The server verifies the
+signature before recording the nonce, and `X-DAMZ-App` must be the signed role.
+
+**Command signature.** The Admin signs the UTF-8, NUL-separated string
+
+```
+DAMZ/wipe-command/v1 NUL id NUL target_did NUL target_app NUL scope NUL
+reason_code NUL nonce NUL issued_at NUL expires_at
+```
+
+(timestamps in decimal UTC seconds) with the Admin Ed25519 key. The target app
+reconstructs it from the `/sync/wipe` fields and verifies it against the pinned Admin DID
+before invoking the native handler. `reason_code` is therefore part of the response.
 
 ### 3.2 Push Endpoint (SSE)
 

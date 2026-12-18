@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Card } from '@damz/ui';
 import {
@@ -11,17 +12,18 @@ import type { PaymentConfirmedNotification } from '@damz/core';
 
 export default function HomeScreen() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const [inbox, setInbox] = useState<PaymentInboxState>({ status: 'starting' });
   const [latestNotification, setLatestNotification] =
     useState<PaymentConfirmedNotification | null>(null);
-  const [retryInbox, setRetryInbox] = useState<(() => void) | null>(null);
+  const retryInbox = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const controller: PaymentInboxController = startPaymentNotificationInbox({
       onStateChange: setInbox,
       onNotification: setLatestNotification,
     });
-    setRetryInbox(() => controller.retry);
+    retryInbox.current = controller.retry;
     return controller.stop;
   }, []);
 
@@ -50,11 +52,11 @@ export default function HomeScreen() {
           <Text accessibilityLiveRegion="polite" className="text-body text-text-secondary">
             {inboxMessage}
           </Text>
-          {inbox.status === 'error' && retryInbox ? (
+          {inbox.status === 'error' ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Retry encrypted payment inbox connection"
-              onPress={retryInbox}
+              onPress={() => retryInbox.current?.()}
               className="min-h-12 justify-center rounded-xl bg-damz-primary px-4"
             >
               <Text className="text-body text-text-primary">Retry connection</Text>
@@ -73,6 +75,14 @@ export default function HomeScreen() {
             </View>
           ) : null}
         </Card>
+
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.push('/security')}
+          className="min-h-12 justify-center rounded-xl border border-border px-4"
+        >
+          <Text className="text-body text-text-primary">Security & wipe status</Text>
+        </Pressable>
 
         {latestNotification ? (
           <Card variant="elevated" className="gap-2">

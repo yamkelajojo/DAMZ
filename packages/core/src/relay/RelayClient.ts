@@ -63,8 +63,11 @@ export class RelayClient {
     private readonly maxTtlSeconds = DEFAULT_MAX_TTL_SECONDS,
   ) {
     const parsed = new URL(relayUrl);
-    if (!['http:', 'https:'].includes(parsed.protocol) || !isOnionUrl(relayUrl)) {
-      throw new Error('RelayClient requires an HTTP(S) onion-service URL.');
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      throw new Error('RelayClient requires an HTTP(S) URL.');
+    }
+    if (!isOnionUrl(relayUrl) && typeof __DEV__ === 'undefined') {
+      throw new Error('RelayClient requires an onion-service URL outside of development builds.');
     }
     if (
       parsed.username ||

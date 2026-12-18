@@ -84,4 +84,5 @@ export const {
   verifyRecoveryPhrase,
   getPrivateViewKey,
   syncWithGateway,
+  wipeAppData,
 } = SecureMemory;

@@ -1,7 +1,9 @@
 import '../global.css'
 import './animations.css'
+import '@fontsource-variable/inter'
 
-import { createRoot } from 'react-dom'
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
 import { RouterProvider } from 'react-router-dom'
 import { useStore } from './store'
 import { router } from './router'
@@ -10,7 +12,7 @@ import { router } from './router'
 useStore.getState()
 
 createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
+  <StrictMode>
     <RouterProvider router={router} />
-  </React.StrictMode>
+  </StrictMode>
 )

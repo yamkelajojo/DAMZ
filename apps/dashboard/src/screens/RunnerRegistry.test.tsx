@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { RunnerRegistry } from './RunnerRegistry'
 
 vi.mock('../store', () => ({
@@ -11,15 +12,26 @@ import { useStore } from '../store'
 const createMockStore = (overrides: any = {}) => ({
   runners: [],
   loadingRunners: false,
-  currentScreen: 'runner-registry',
   error: null,
   setRunners: vi.fn(),
   setLoadingRunners: vi.fn(),
-  setCurrentScreen: vi.fn(),
   setError: vi.fn(),
-  clearError: vi.fn(),
   ...overrides,
 })
+
+function LocationDisplay() {
+  const location = useLocation()
+  return <div data-testid="location">{location.pathname}</div>
+}
+
+function renderScreen() {
+  return render(
+    <MemoryRouter>
+      <RunnerRegistry />
+      <LocationDisplay />
+    </MemoryRouter>,
+  )
+}
 
 describe('RunnerRegistry', () => {
   beforeEach(() => {
@@ -29,14 +41,14 @@ describe('RunnerRegistry', () => {
   it('renders page title', () => {
     const mockStore = createMockStore()
     ;(useStore as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockStore)
-    render(<RunnerRegistry />)
+    renderScreen()
     expect(screen.getByText(/registered runners/i)).toBeInTheDocument()
   })
 
   it('renders table headers', () => {
     const mockStore = createMockStore()
     ;(useStore as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockStore)
-    render(<RunnerRegistry />)
+    renderScreen()
     expect(screen.getByText(/did/i)).toBeInTheDocument()
     expect(screen.getByText(/onion/i)).toBeInTheDocument()
     expect(screen.getByText(/display name/i)).toBeInTheDocument()
@@ -46,7 +58,7 @@ describe('RunnerRegistry', () => {
   it('shows empty state when no runners', () => {
     const mockStore = createMockStore({ runners: [] })
     ;(useStore as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockStore)
-    render(<RunnerRegistry />)
+    renderScreen()
     expect(screen.getByText(/no runners registered yet/i)).toBeInTheDocument()
   })
 
@@ -57,7 +69,7 @@ describe('RunnerRegistry', () => {
       ],
     })
     ;(useStore as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockStore)
-    render(<RunnerRegistry />)
+    renderScreen()
     expect(screen.getByText(/did:key:z6Mk1/i)).toBeInTheDocument()
     expect(screen.getByText(/abc123\.onion/i)).toBeInTheDocument()
   })
@@ -69,15 +81,24 @@ describe('RunnerRegistry', () => {
       ],
     })
     ;(useStore as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockStore)
-    render(<RunnerRegistry />)
+    renderScreen()
     expect(screen.getByRole('button', { name: /ban/i })).toBeInTheDocument()
   })
 
-  it('calls setCurrentScreen with wipe-commands when Issue Wipe Command clicked', () => {
+  it('navigates to wipe-commands when Issue Wipe Command clicked', () => {
     const mockStore = createMockStore()
     ;(useStore as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockStore)
-    render(<RunnerRegistry />)
+    renderScreen()
     fireEvent.click(screen.getByRole('button', { name: /issue wipe command/i }))
-    expect(mockStore.setCurrentScreen).toHaveBeenCalledWith('wipe-commands')
+    expect(screen.getByTestId('location')).toHaveTextContent('/wipe-commands')
+  })
+
+  it('Refresh is callable without a reference error', () => {
+    const mockStore = createMockStore()
+    ;(useStore as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockStore)
+    renderScreen()
+    expect(() =>
+      fireEvent.click(screen.getByRole('button', { name: /refresh/i })),
+    ).not.toThrow()
   })
 })

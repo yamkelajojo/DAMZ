@@ -5,7 +5,7 @@
  *   - No @import of remote stylesheets or web fonts.
  *   - No url() references (network calls would leak the .onion access pattern).
  *   - No JS animation library; CSS transitions/keyframes only.
- *   - Neutral grays only — color changes stay within the gray scale.
+ *   - Local theme colors only; blue is reserved for actions and focus.
  *
  * Motion thesis (Operate mode):
  *   - Continuity: one screen-to-screen fade, so the admin knows the view changed.

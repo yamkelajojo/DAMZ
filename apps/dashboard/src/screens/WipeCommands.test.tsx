@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { WipeCommands } from './WipeCommands'
 
 vi.mock('../store', () => ({
@@ -9,7 +9,7 @@ vi.mock('../store', () => ({
 import { useStore } from '../store'
 
 const mockStore = {
-  wipeCommands: [],
+  wipeCommands: [] as { id: string; targetDid: string; targetApp: 'customer' | 'runner'; reason: string; nonce: string; issuedAt: number; expiresAt: number; status: 'pending' | 'accepted' | 'completed' | 'expired' | 'cancelled' }[],
   loadingWipeCommands: false,
   error: null,
   setWipeCommands: vi.fn(),
@@ -35,9 +35,10 @@ describe('WipeCommands', () => {
     expect(screen.getByText(/no pending wipe commands/i)).toBeInTheDocument()
   })
 
-  it('has issue wipe command button', () => {
+  it('shows the Admin CLI instruction instead of a browser-side issue form', () => {
     render(<WipeCommands />)
-    expect(screen.getByRole('button', { name: /issue wipe command/i })).toBeInTheDocument()
+    expect(screen.getByText(/admin-cli -- wipe issue/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /refresh/i })).toBeInTheDocument()
   })
 
   it('renders wipe command rows when commands exist', () => {

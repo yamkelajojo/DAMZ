@@ -25,11 +25,30 @@
         "FOREGROUND_SERVICE",
         "FOREGROUND_SERVICE_SPECIAL_USE",
         "POST_NOTIFICATIONS"
-      ]
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#ffffff"
+      }
     },
     "plugins": [
       "expo-router",
       "expo-font",
+      "@realreel/photo-attest",
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "deploymentTarget": "16.4"
+          },
+          "android": {
+            "minSdkVersion": 28,
+            "extraMavenRepos": [
+              "https://www.jitpack.io"
+            ]
+          }
+        }
+      ],
       [
         "expo-sqlite",
         {
@@ -38,12 +57,23 @@
       ],
       "expo-secure-store",
       [
-          "../../packages/core/plugins/secure-memory/withSecureMemory.ts",
-          { "secureMemoryPackage": "com.damz.runner.securememory.SecureMemoryPackage" }
-        ]
+        "../../packages/core/plugins/secure-memory/withSecureMemory.ts",
+        {
+          "secureMemoryPackage": "com.damz.runner.securememory.SecureMemoryPackage"
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true
-    }
+    },
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#ffffff"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ]
   }
 }

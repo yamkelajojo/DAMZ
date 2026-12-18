@@ -1,113 +1,107 @@
+import { useEffect, useMemo, useState } from 'react'
 import { useStore } from '../store'
-import { useEffect, useRef, useMemo } from 'react'
+import { adminRequest } from '../api'
+
+/**
+ * Polls the Admin sync endpoints and turns snapshot changes into events.
+ *
+ * The Admin service has no SSE endpoint yet, so the monitor uses the real
+ * endpoints that exist rather than opening a connection to a route that would
+ * always 404. When the service grows `/events`, this can switch to EventSource
+ * without changing the event model.
+ */
+const POLL_INTERVAL_MS = 15_000
+
+type Snapshot = {
+  wipe: string
+  disputes: string
+  directory: string
+  settings: string
+}
+
+function useNow(intervalMs = 1000): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), intervalMs)
+    return () => clearInterval(timer)
+  }, [intervalMs])
+  return now
+}
+
+function eventId(): string {
+  return `${Date.now().toString()}-${Math.random().toString(36).slice(2)}`
+}
 
 export function SseMonitor() {
   const {
     events,
     setEvents,
+    addEvent,
     loadingEvents,
     setLoadingEvents,
-    currentScreen,
-    setCurrentScreen,
     error,
     setError,
-    clearError,
   } = useStore()
+  const now = useNow()
 
-  // SSE connection and polling
   useEffect(() => {
-    let eventSource: EventSource | null = null
-    let pollingInterval: NodeJS.Timeout | null = null
-    let mounted = true
+    let cancelled = false
+    let previous: Snapshot | null = null
 
-    const initialize = async () => {
-      setError(null)
+    const poll = async () => {
       setLoadingEvents(true)
-
       try {
-        // Option 1: True SSE (EventSource)
-        eventSource = new EventSource('http://admin.onion:3002/events', {
-          // WithCredentials: 'omit' — .onion boundary means we trust the connection
-        })
-
-        // Handle incoming events
-        eventSource.onmessage = (event) => {
-          if (!mounted) return
-
-          const data = event.data
-          const parsed = typeof data === 'string' ? JSON.parse(data) : data
-
-          // Add to events list (prepend, keep last 50)
-          setEvents((prev) => {
-            const newEvent: SseEvent = {
-              id: Date.now().toString() + Math.random().toString(36).slice(2),
-              type: parsed.type || 'unknown',
-              timestamp: parsed.timestamp || Date.now(),
-              message: parsed.message || data,
-            }
-            // Keep only last 50 events
-            const all = [newEvent, ...prev].slice(0, 50)
-            return all
-          })
+        const [wipe, disputes, directory, settings] = await Promise.all([
+          adminRequest('/admin/wipes'),
+          adminRequest('/admin/disputes'),
+          adminRequest('/sync/directory'),
+          adminRequest('/sync/settings'),
+        ])
+        const next: Snapshot = {
+          wipe: JSON.stringify(wipe),
+          disputes: JSON.stringify(disputes),
+          directory: JSON.stringify(directory),
+          settings: JSON.stringify(settings),
         }
 
-        eventSource.onerror = (err) => {
-          console.error('SSE error:', err)
-          eventSource?.close()
-          startPolling()
-        }
-
-        eventSource.onopen = () => {
-          // Connection open
-        }
-
-        eventSource.timeout = 15000 // 15 seconds
-
-        setLoadingEvents(false)
-      } catch (err: any) {
-        console.error('SSE initialization failed:', err)
-        setError(err.message || 'Failed to initialize SSE')
-        setLoadingEvents(false)
-        startPolling()
-      }
-    }
-
-    // Start with SSE, fall back to polling
-    const startPolling = () => {
-      if (pollingInterval) clearInterval(pollingInterval)
-
-      pollingInterval = setInterval(async () => {
-        if (!mounted) return
-
-        try {
-          const response = await fetch('http://admin.onion:3002/sync/directory', {
-            method: 'GET',
-          })
-          if (response.ok) {
-            const data = await response.json()
-            console.log('Polling interval triggered, response received')
+        if (previous) {
+          const timestamp = Date.now()
+          if (next.wipe !== previous.wipe) {
+            addEvent({ id: eventId(), type: 'wipe.pending', timestamp, message: 'Wipe command queue changed' })
           }
-        } catch (err) {
-          console.error('Polling error:', err)
+          if (next.disputes !== previous.disputes) {
+            addEvent({ id: eventId(), type: 'dispute.updated', timestamp, message: 'Dispute feed changed' })
+          }
+          if (next.directory !== previous.directory) {
+            addEvent({ id: eventId(), type: 'runner.banned', timestamp, message: 'Runner directory changed' })
+          }
+          if (next.settings !== previous.settings) {
+            addEvent({ id: eventId(), type: 'setting.changed', timestamp, message: 'Platform settings changed' })
+          }
         }
-      }, 15000) // 15 seconds
+
+        previous = next
+        setError(null)
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Failed to poll the Admin service')
+        }
+      } finally {
+        if (!cancelled) setLoadingEvents(false)
+      }
     }
 
-    initialize()
+    void poll()
+    const timer = setInterval(() => {
+      if (!cancelled) void poll()
+    }, POLL_INTERVAL_MS)
 
-    // Cleanup on unmount
     return () => {
-      mounted = false
-      if (eventSource) {
-        eventSource.close()
-      }
-      if (pollingInterval) {
-        clearInterval(pollingInterval)
-      }
+      cancelled = true
+      clearInterval(timer)
     }
-  }, [setEvents, setLoadingEvents, setError, clearError])
+  }, [addEvent, setLoadingEvents, setError])
 
-  // Compute stats for display
   const eventCounts = useMemo(() => {
     const counts: Record<string, number> = {}
     events.forEach((event) => {
@@ -117,14 +111,15 @@ export function SseMonitor() {
   }, [events])
 
   return (
-    <div className="space-y-6">
-      <header className="border-b border-gray-200 pb-6">
-        <h1 className="text-3xl font-bold text-gray-900">Live Event Monitor</h1>
-        <p className="text-gray-600 mt-1">Real-time events from the DAMZ Admin service (Tor .onion)</p>
+    <div className="dashboard-page">
+      <header className="page-header">
+        <h1 className="page-title">Live Event Monitor</h1>
+        <p className="page-description">
+          Events polled from the DAMZ Admin service every {POLL_INTERVAL_MS / 1000}s (Tor .onion)
+        </p>
       </header>
 
-      {/* Stats summary */}
-      <div className="motion-stagger grid grid-cols-2 sm:grid-cols-4 gap-4 mb-6">
+      <div className="stats-grid motion-stagger">
         {['strike.created', 'runner.banned', 'dispute.updated', 'setting.changed', 'wipe.pending'].map(
           (type) => {
             const count = eventCounts[type] || 0
@@ -136,24 +131,19 @@ export function SseMonitor() {
               'wipe.pending': 'Wipe Commands',
             }
             return (
-              <div
-                key={type}
-                className="border rounded-md p-4 text-center"
-                style={{ background: 'var(--gray-50)' }}
-              >
-                <div className="text-3xl font-bold text-gray-900">{count}</div>
-                <div className="text-xs text-gray-500 mt-1">{typeLabels[type]}</div>
+              <div key={type} className="stat-item">
+                <div className="stat-value">{count}</div>
+                <div className="stat-label">{typeLabels[type]}</div>
               </div>
             )
           }
         )}
       </div>
 
-      {/* Events table */}
       <div>
         {loadingEvents && (
-          <div className="animate-pulse flex h-64 items-center justify-center text-gray-500">
-            Loading events…
+          <div className="loading-state animate-pulse">
+            Polling events…
           </div>
         )}
 
@@ -172,53 +162,51 @@ export function SseMonitor() {
               <line x1="14" y1="11" x2="14" y2="17" />
             </svg>
             <p className="text-gray-500 text-sm">No events yet.</p>
-            <p className="text-gray-500 text-xs">Events will appear here in real-time from the Admin service.</p>
+            <p className="text-gray-500 text-xs">Changes from the Admin service appear here after the next poll.</p>
           </div>
         )}
 
-        <table className="min-w-full">
-          <thead>
-            <tr className="border-b border-gray-200">
-              <th className="text-left text-gray-500 text-xs font-medium px-4 py-3">Type</th>
-              <th className="text-left text-gray-500 text-xs font-medium px-4 py-3">Time ago</th>
-              <th className="text-left text-gray-500 text-xs font-medium px-4 py-3">Message</th>
-            </tr>
-          </thead>
-          <tbody>
-            {events.map((event) => (
-              <tr key={event.id} className="motion-color border-b border-gray-100 hover:bg-gray-50">
-                <td className="px-4 py-3 whitespace-nowrap">
-                  <div className="text-sm text-gray-500">{event.type.replace(/\./g, ' ')}</div></td>
-                <td className="px-4 py-3 whitespace-nowrap">
-                  <div className="text-xs text-gray-400">{Math.round((Date.now() - event.timestamp) / 1000)}s ago</div></td>
-                <td className="px-4 py-3 whitespace-nowrap">
-                  <div className="text-sm text-gray-600 line-clamp-2">{event.message}</div></td>
+        <div className="table-scroll">
+          <table className="data-table">
+            <thead>
+              <tr className="border-b border-gray-200">
+                <th className="text-left text-gray-500 text-xs font-medium px-4 py-3">Type</th>
+                <th className="text-left text-gray-500 text-xs font-medium px-4 py-3">Time ago</th>
+                <th className="text-left text-gray-500 text-xs font-medium px-4 py-3">Message</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {events.map((event) => (
+                <tr key={event.id} className="motion-color border-b border-gray-100 hover:bg-gray-50">
+                  <td className="px-4 py-3 whitespace-nowrap">
+                    <div className="text-sm text-gray-500">{event.type.replace(/\./g, ' ')}</div></td>
+                  <td className="px-4 py-3 whitespace-nowrap">
+                    <div className="text-xs text-gray-400">
+                      {Math.max(0, Math.round((now - event.timestamp) / 1000))}s ago
+                    </div></td>
+                  <td className="px-4 py-3 whitespace-nowrap">
+                    <div className="text-sm text-gray-600 line-clamp-2">{event.message}</div></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
 
-      {/* Controls */}
       <div className="mt-6 flex gap-3">
         <button
           onClick={() => setEvents([])}
-          className="motion-press motion-color inline-flex items-center gap-1 rounded-md border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50"
+          className="action-button action-secondary action-compact motion-press motion-color"
         >
           Clear viewed events
         </button>
-        <button className="motion-press motion-color inline-flex items-center gap-1 rounded-md border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50" onClick={() => window.location.reload()}>
-          Refresh
-        </button>
       </div>
+
+      {error && (
+        <div className="inline-alert inline-alert-error">
+          <p className="inline-alert-copy">{error}</p>
+        </div>
+      )}
     </div>
   )
-}
-
-// SSE event type
-type SseEvent = {
-  id: string
-  type: string
-  timestamp: number
-  message: string
 }

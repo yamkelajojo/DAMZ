@@ -371,6 +371,7 @@ export const SwapSchema = z.object({
   network_fee_btc: z.number().int().optional(),
   network_fee_xmr: z.number().int().optional(),
   service_fee_zar: z.number().int().optional(),
+  purge_after: TimestampSchema.optional(),
 });
 export type Swap = z.infer<typeof SwapSchema>;
 

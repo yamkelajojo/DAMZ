@@ -118,6 +118,116 @@ function normalizeGeohash(value: string, label: string): string {
   return geohash;
 }
 
+/**
+ * Encode a coordinate pair as a geohash of the requested precision.
+ *
+ * Standard interleaved encoding: longitude bits come first (odd positions),
+ * latitude next, using the geohash base-32 alphabet.
+ */
+export function encodeGeohash(latitude: number, longitude: number, precision: number): string {
+  if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90) {
+    throw new Error(`encodeGeohash: latitude must be within [-90, 90] (received ${latitude})`);
+  }
+  if (!Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+    throw new Error(`encodeGeohash: longitude must be within [-180, 180] (received ${longitude})`);
+  }
+  if (!Number.isInteger(precision) || precision < 1 || precision > MAX_GEOHASH_PRECISION) {
+    throw new Error(
+      `encodeGeohash: precision must be an integer between 1 and ${MAX_GEOHASH_PRECISION}`,
+    );
+  }
+
+  let minLatitude = -90;
+  let maxLatitude = 90;
+  let minLongitude = -180;
+  let maxLongitude = 180;
+  let evenBit = true;
+  let bit = 0;
+  let bits = 0;
+  let geohash = '';
+
+  while (geohash.length < precision) {
+    if (evenBit) {
+      const midpoint = (minLongitude + maxLongitude) / 2;
+      if (longitude >= midpoint) {
+        bit = (bit << 1) | 1;
+        minLongitude = midpoint;
+      } else {
+        bit <<= 1;
+        maxLongitude = midpoint;
+      }
+    } else {
+      const midpoint = (minLatitude + maxLatitude) / 2;
+      if (latitude >= midpoint) {
+        bit = (bit << 1) | 1;
+        minLatitude = midpoint;
+      } else {
+        bit <<= 1;
+        maxLatitude = midpoint;
+      }
+    }
+
+    evenBit = !evenBit;
+    bits += 1;
+    if (bits === 5) {
+      geohash += GEOHASH_ALPHABET[bit];
+      bit = 0;
+      bits = 0;
+    }
+  }
+
+  return geohash;
+}
+
+/**
+ * Refuse a location proof whose coordinates fall outside the delivery radius.
+ *
+ * The POE circuit attests to measured sensor consistency; it does not know the
+ * customer's delivery cell. Without this check `deliveryGeohash` and
+ * `radiusMeters` were accepted and ignored, so a "delivery proof" could be
+ * generated on the other side of the planet. The check is a conservative prefix
+ * comparison at the precision the radius requires (see
+ * {@link requiredGeohashPrefixLength}).
+ */
+function assertWithinDeliveryRadius(
+  coordinates: { latitude: number; longitude: number },
+  deliveryGeohash: string,
+  radiusMeters: number,
+): void {
+  if (!Number.isFinite(radiusMeters) || radiusMeters <= 0) {
+    throw new Error(
+      `generateLocationProof: radiusMeters must be a positive number (received ${radiusMeters})`,
+    );
+  }
+  const precision = requiredGeohashPrefixLength(radiusMeters);
+  if (precision === null) {
+    throw new Error(
+      `generateLocationProof: a ${radiusMeters} m radius is below the resolution of a ` +
+        `${MAX_GEOHASH_PRECISION}-character geohash. Use a larger radius.`,
+    );
+  }
+
+  const delivery = normalizeGeohash(deliveryGeohash, 'deliveryGeohash');
+  if (delivery.length < precision) {
+    throw new Error(
+      `generateLocationProof: a ${radiusMeters} m radius needs ${precision} geohash ` +
+        `characters, but deliveryGeohash has ${delivery.length}.`,
+    );
+  }
+
+  const runner = encodeGeohash(
+    coordinates.latitude,
+    coordinates.longitude,
+    precision,
+  );
+  if (runner !== delivery.slice(0, precision)) {
+    throw new Error(
+      'generateLocationProof: the measured coordinates are outside the delivery radius; ' +
+        'refusing to produce a location proof.',
+    );
+  }
+}
+
 export class ZKProofManager {
   private static instance: ZKProofManager;
 
@@ -135,12 +245,12 @@ export class ZKProofManager {
 
     if (
       !sensor ||
-      typeof sensor.altitudeM !== 'number' ||
-      typeof sensor.gpsAccuracyM !== 'number' ||
-      typeof sensor.pressurePa !== 'number' ||
-      typeof sensor.magneticFieldUt?.x !== 'number' ||
-      typeof sensor.magneticFieldUt?.y !== 'number' ||
-      typeof sensor.magneticFieldUt?.z !== 'number'
+      !Number.isFinite(sensor.altitudeM) ||
+      !Number.isFinite(sensor.gpsAccuracyM) ||
+      !Number.isFinite(sensor.pressurePa) ||
+      !Number.isFinite(sensor.magneticFieldUt?.x) ||
+      !Number.isFinite(sensor.magneticFieldUt?.y) ||
+      !Number.isFinite(sensor.magneticFieldUt?.z)
     ) {
       throw new Error(
         'generateLocationProof: measured sensor data is required ' +
@@ -149,6 +259,8 @@ export class ZKProofManager {
           'from fabricated defaults.'
       );
     }
+
+    assertWithinDeliveryRadius(input.coordinates, input.deliveryGeohash, input.radiusMeters);
 
     try {
       const now = Math.floor(Date.now() / 1000);

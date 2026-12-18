@@ -36,3 +36,6 @@ rand = { version = "0.8", features = ["std"] }
 argon2 = "0.5"
 base64 = { version = "0.22", features = ["std"] }
 bs58 = "0.4"
+[[bin]]
+name = "admin-cli"
+path = "src/bin/admin_cli.rs"
