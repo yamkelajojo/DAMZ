@@ -94,7 +94,7 @@ assert.match(runnerInbox, /receiveNextPaymentNotification/, 'Runner must decrypt
 assert.match(runnerInbox, /openedReplayStore\.getLatest\(\)/, 'Runner must restore the latest saved event after relaunch');
 assert.match(runnerInbox, /AppState\.addEventListener/, 'Runner must resume inbox polling with app foreground');
 assert.match(runnerHome, /startPaymentNotificationInbox/, 'Runner home must start its encrypted inbox');
-assert.match(runnerEnvExample, /EXPO_PUBLIC_DAMZ_RELAY_ONION_URL/);
+assert.match(runnerEnvExample, /EXPO_PUBLIC_DAMZ_RELAY_URL/);
 assert.match(runnerEnvExample, /EXPO_PUBLIC_DAMZ_GATEWAY_DID/);
 
 const runbook = await readFile(new URL('../DEVELOPMENT.md', import.meta.url), 'utf8');

@@ -46,7 +46,7 @@ export interface PaymentInboxController {
 export function startPaymentNotificationInbox(
   handlers: PaymentInboxHandlers,
 ): PaymentInboxController {
-  const relayUrl = process.env.EXPO_PUBLIC_DAMZ_RELAY_ONION_URL?.trim();
+  const relayUrl = process.env.EXPO_PUBLIC_DAMZ_RELAY_URL?.trim();
   const gatewayDid = process.env.EXPO_PUBLIC_DAMZ_GATEWAY_DID?.trim();
   const tor = TorManager.getInstance();
 

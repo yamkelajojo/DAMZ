@@ -56,17 +56,20 @@ interface RelayInboxItemResponse {
  */
 export class RelayClient {
   private readonly baseUrl: string;
+  private readonly transport: RelayTransport;
 
   constructor(
     relayUrl: string,
-    private readonly transport: RelayTransport = TorManager.getInstance(),
+    transport?: RelayTransport,
     private readonly maxTtlSeconds = DEFAULT_MAX_TTL_SECONDS,
   ) {
     const parsed = new URL(relayUrl);
+    const onionUrl = isOnionUrl(relayUrl);
+    const developmentBuild = typeof __DEV__ !== 'undefined' && __DEV__;
     if (!['http:', 'https:'].includes(parsed.protocol)) {
       throw new Error('RelayClient requires an HTTP(S) URL.');
     }
-    if (!isOnionUrl(relayUrl) && typeof __DEV__ === 'undefined') {
+    if (!onionUrl && !developmentBuild) {
       throw new Error('RelayClient requires an onion-service URL outside of development builds.');
     }
     if (
@@ -82,6 +85,12 @@ export class RelayClient {
       throw new Error('RelayClient maximum TTL must be a positive safe integer.');
     }
     this.baseUrl = parsed.origin;
+    // A clearnet development endpoint (for example, the emulator's localhost
+    // port forwarded with `adb reverse`) must use the device's normal HTTP
+    // stack. RnTor routes requests through Tor and cannot reach host loopback.
+    this.transport = transport ?? (developmentBuild && !onionUrl
+      ? createFetchRelayTransport()
+      : TorManager.getInstance());
   }
 
   async enqueue(
@@ -184,6 +193,30 @@ export class RelayClient {
       throw new Error(`RelayClient inbox acknowledgement failed with HTTP ${response.statusCode}.`);
     }
   }
+}
+
+function createFetchRelayTransport(): RelayTransport {
+  const request = async (
+    method: 'GET' | 'PUT' | 'POST',
+    url: string,
+    body?: string,
+    headers?: string,
+    timeoutMs = 20_000,
+  ): Promise<RelayHttpResponse> => {
+    const response = await fetch(url, {
+      method,
+      body,
+      headers: headers ? JSON.parse(headers) as Record<string, string> : undefined,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return { statusCode: response.status, body: await response.text() };
+  };
+
+  return {
+    httpGet: (url, headers, timeoutMs) => request('GET', url, undefined, headers, timeoutMs),
+    httpPut: (url, body, headers, timeoutMs) => request('PUT', url, body, headers, timeoutMs),
+    httpPost: (url, body, headers, timeoutMs) => request('POST', url, body, headers, timeoutMs),
+  };
 }
 
 function validateRecipientHash(value: string): string {

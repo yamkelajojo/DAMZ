@@ -313,7 +313,7 @@ export default function DeliveryScreen() {
     if (!contact?.onionAddress) {
       throw new Error('Customer onion address is unknown; the proof key was not sent.');
     }
-    const relayUrl = process.env.EXPO_PUBLIC_DAMZ_RELAY_ONION_URL?.trim();
+    const relayUrl = process.env.EXPO_PUBLIC_DAMZ_RELAY_URL?.trim();
     if (!relayUrl) {
       throw new Error('Relay URL is not configured; the proof key was not sent.');
     }
